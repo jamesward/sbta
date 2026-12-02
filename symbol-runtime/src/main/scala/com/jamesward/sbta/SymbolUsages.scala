@@ -54,7 +54,7 @@ object SymbolUsages:
     }
 
   /** The symbols `fqn` names. */
-  private def resolve(fqn: String)(using ctx: Context): List[Symbol] =
+  private[sbta] def resolve(fqn: String)(using ctx: Context): List[Symbol] =
     val name   = fqn.stripSuffix("$")
     val module = SymbolIndex.attempt(ctx.findStaticModuleClass(name))
       .orElse(SymbolIndex.attempt(ctx.findTopLevelModuleClass(name)))

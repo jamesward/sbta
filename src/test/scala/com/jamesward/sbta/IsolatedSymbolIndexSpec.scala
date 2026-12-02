@@ -137,6 +137,12 @@ object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
           val greet   = usages("isolatedfixture.greet")
           val point   = usages("isolatedfixture.Point")
           val missing = usages("isolatedfixture.Nope")
+          def source(fqn: String) = session.definitions(fqn).toList.flatten.map { d =>
+            Files.readAllLines(Paths.get(d.path)).subList(d.startLine - 1, d.endLine).toArray.mkString("\n")
+          }
+          val pingSource  = source("isolatedfixture.Probe.ping")
+          val codecSource = source("isolatedfixture.Codec")
+          val greetSource = source("isolatedfixture.greet")
           val named   = List(ping -> "ping", probe -> "Probe", version -> "Version", greet -> "greet", point -> "Point")
           assertTrue(
             // A call, a call in a lambda, and a call to an override.
@@ -164,6 +170,13 @@ object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
               .subsetOf(lines(point, "Uses.scala").toSet),
             named.forall((found, name) => found.exists(_.nonEmpty) && found.toList.flatten.forall(at(_).startsWith(name))),
             missing.isEmpty,
+            // Definitions: a member (and its override isn't one), a trait with its companion, a top-level def.
+            pingSource == List("  def ping: String = \"pong\""),
+            codecSource.size == 2,
+            codecSource.head.startsWith("trait Codec[A]:") && codecSource.head.contains("def read(s: String): A"),
+            codecSource(1).startsWith("object Codec:") && codecSource(1).contains("given listCodec"),
+            greetSource == List("def greet(name: String): String = s\"hello $name\""),
+            session.definitions("isolatedfixture.Nope").isEmpty,
           )
         finally session.close()
       }
