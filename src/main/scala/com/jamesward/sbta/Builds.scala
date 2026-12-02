@@ -10,7 +10,7 @@ import scala.util.control.NonFatal
  * build. Each other build gets its own [[SbtServer]] (sbt's server for that build,
  * started on first use and left running, as this build's is) and [[SbtTools]].
  */
-final class Builds(base: Path, val main: SbtTools, log: String => Unit):
+final class Builds(base: Path, val main: SbtTools, jobs: Jobs, log: String => Unit):
 
   private val root   = canonical(base)
   private val others = ConcurrentHashMap[Path, SbtTools]()
@@ -27,7 +27,7 @@ final class Builds(base: Path, val main: SbtTools, log: String => Unit):
         else
           Right(others.computeIfAbsent(path, p => {
             log(s"driving another build: $p")
-            SbtTools(SbtServer(p, StartMode.Lazy, line => log(s"[${p.getFileName}] $line")), log)
+            SbtTools(SbtServer(p, StartMode.Lazy, line => log(s"[${p.getFileName}] $line")), log, jobs)
           }))
 
   /** `run` (see [[BuildTools.Run]]) in the build its `build` argument names. */

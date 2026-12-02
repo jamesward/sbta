@@ -190,6 +190,13 @@ these engines started.
   and packages only when `kinds` asks for them. A package's own definitions are listed
   before their members, so a top-level class isn't crowded out by members containing the
   query.
+- **Background jobs** (`Jobs`): `run-background` reads how sbt would run the main class
+  through the bridge (`fullClasspath`, which compiles; `run / mainClass`, `javaOptions`,
+  `envVars`, `fork`, `baseDirectory`, `javaHome` of the configuration) and starts that
+  JVM itself, its output to `project/target/sbta/jobs/<id>-<Main>.log` and its classpath
+  in an `@file`. sbt isn't involved after that, so the job doesn't hold sbt's command
+  loop (sbt 1's `bgRun` runs in sbt's JVM; sbt 2 hands `run` back to the client). Jobs
+  live in the MCP server's process: a shutdown hook stops them with it.
 - **Other builds** (`Builds`): the build tools, `sbt-task` and `list-tasks` take `build`, a
   directory (relative to this build's root, or absolute) of another sbt build. Each
   gets its own `SbtServer` and `SbtTools` on first use, kept for the MCP server's life;

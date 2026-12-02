@@ -19,7 +19,7 @@ import scala.util.control.NonFatal
  * are JSON objects in the shape of [[com.jamesward.sbta.BuildTools]]'s output
  * schemas, or an error message (never starting with `{`).
  */
-final class SbtTools(server: SbtServer, log: String => Unit):
+final class SbtTools(server: SbtServer, log: String => Unit, jobs: Jobs):
 
   private val MaxLog      = 20_000
   private val MaxProblems = 500
@@ -273,6 +273,79 @@ final class SbtTools(server: SbtServer, log: String => Unit):
             throw e
         finally if process.isAlive then process.destroyForcibly()
     }
+
+  // ---- background jobs ----
+
+  /**
+   * How sbt would run a main class of `project` (its `Compile`, or with `test` its `Test`,
+   * configuration): read through the bridge, which compiles it first (`fullClasspath`).
+   * The main class is the given one, or the project's (`run / mainClass`: configured, or
+   * the only one). The working directory is the project's for a forked run (and on sbt 2,
+   * which runs every program in a JVM of its own), the build's otherwise.
+   */
+  def launch(project: Option[String], test: Boolean, mainClass: Option[String], args: List[String]): Either[String, Jobs.Launch] =
+    val p      = project.map(projectRef).fold("")(p => s"$p / ")
+    val config = if test then "Test" else "Compile"
+    val scope  = s"$p$config / "
+    server.session { s =>
+      def eval(key: String): Either[String, Json] = SbtBridge.eval(server, s, key).left.map(e => s"`$key`: ${e.message}")
+      def optional(key: String): Either[String, Option[Json]] = SbtBridge.eval(server, s, key) match
+        case Right(Json.Null)                => Right(None)
+        case Right(value)                    => Right(Some(value))
+        case Left(BridgeError.NoSuchKey(_))  => Right(None)
+        case Left(error)                     => Left(s"`$key`: ${error.message}")
+      def strings(json: Option[Json]) = json.collect { case Json.Arr(xs) => xs.toList.collect { case Json.Str(v) => v } }.getOrElse(Nil)
+      for
+        main <- mainClass.map(Right(_)).getOrElse(optional(s"${scope}run / mainClass").flatMap {
+                  case Some(Json.Str(m)) => Right(m)
+                  case _ => Left(s"${project.getOrElse("the current project")} has several main classes, or none: pass `mainClass` (see `main-classes`)")
+                })
+        classpath <- eval(s"${scope}fullClasspath").map(j => strings(Some(j)))
+        options   <- optional(s"${scope}run / javaOptions").map(strings)
+        env       <- optional(s"${scope}run / envVars").map(_.flatMap(_.asObject).toList.flatMap(_.fields.collect { case (k, Json.Str(v)) => k -> v }).toMap)
+        fork      <- optional(s"${scope}run / fork").map(_.contains(Json.Bool(true)))
+        base      <- optional(s"${scope}run / baseDirectory").map(_.collect { case Json.Str(d) => Path.of(d) })
+        javaHome  <- optional(s"${scope}run / javaHome").map(_.collect { case Json.Str(d) => Path.of(d) })
+      yield
+        val home = javaHome.getOrElse(Path.of(System.getProperty("java.home")))
+        Jobs.Launch(
+          build = rootBuild,
+          project = project.getOrElse(""),
+          mainClass = main,
+          java = home.resolve("bin").resolve(if SbtServer.windows then "java.exe" else "java").toString,
+          javaOptions = options,
+          classpath = classpath,
+          args = args,
+          env = env,
+          workingDirectory = if fork || sbt2 then base.getOrElse(rootBuild) else rootBuild,
+          logDir = server.runtimeDir.resolve("jobs"),
+        )
+    }
+
+  /** `run-background`: start the program, and say how it went (see [[Jobs.start]]). */
+  def runBackground(
+      project: Option[String],
+      test: Boolean,
+      mainClass: Option[String],
+      args: List[String],
+      ready: Option[String],
+      waitSeconds: Option[Int],
+  ): String =
+    LogView.filter(ready) match
+      case Left(error) => s"run-background: ${error.replace("`logFilter`", "`ready`")}"
+      case Right(pattern) =>
+        launch(project, test, mainClass, args) match
+          case Left(error) => s"run-background: $error"
+          case Right(l) =>
+            val waitMillis = waitSeconds.map(_.max(0).toLong * 1000).getOrElse(if pattern.isDefined then 120_000L else 5_000L)
+            val (job, matched) = jobs.start(l, pattern, waitMillis)
+            val elapsed = (System.currentTimeMillis() - job.startedAt) / 1000.0
+            val state = job.exitCode match
+              case Some(code)          => s"it exited with $code"
+              case None if matched     => f"ready after $elapsed%.1f s (its output matched `ready`)"
+              case None if pattern.isDefined => f"running, but its output didn't match `ready` within $elapsed%.0f s"
+              case None                => f"running after $elapsed%.1f s"
+            s"${job.id}: ${l.mainClass} (pid ${job.process.pid}), $state\n" + Jobs.describe(job, rootBuild)
 
   // ---- publish-local ----
 
