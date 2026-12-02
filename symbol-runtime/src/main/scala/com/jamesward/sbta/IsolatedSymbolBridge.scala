@@ -77,6 +77,16 @@ object IsolatedSymbolBridge:
       .map(_.map(u => s"${u.path}\u0000${u.line}\u0000${u.column}").asJava)
       .orNull
 
+  /**
+   * Each definition is encoded as `path\u0000startLine\u0000endLine`; null when the
+   * symbol cannot be found.
+   */
+  def definitions(context: Object, fqn: String): java.util.List[String] =
+    given Context = context.asInstanceOf[BridgeContext].context
+    SymbolSources.find(fqn)
+      .map(_.map(d => s"${d.path}\u0000${d.startLine}\u0000${d.endLine}").asJava)
+      .orNull
+
   /** Returns null when no source position is available. */
   def location(context: Object, fqn: String): String =
     given Context = context.asInstanceOf[BridgeContext].context

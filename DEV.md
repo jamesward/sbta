@@ -190,6 +190,11 @@ these engines started.
   and packages only when `kinds` asks for them. A package's own definitions are listed
   before their members, so a top-level class isn't crowded out by members containing the
   query.
+- **`get-symbol-source`** (`SymbolSources`) resolves a name as `get-usages` does and
+  returns each definition's lines from its tree's position in TASTy, moved up over the
+  doc comment and annotations right above it (`CodeTools.withPreamble`). A definition
+  whose file isn't in the build (a dependency's, by the path it was compiled from) is
+  named with its lines, for the javadocs.dev tools.
 - **`get-usages`** (`SymbolUsages`) compiles the root build's main and test targets,
   then walks the typed trees of every top-level definition in their class directories
   (the index holds the test class directories and classpath too; `glob-search` still

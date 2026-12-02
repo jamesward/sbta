@@ -97,7 +97,8 @@ object Setup:
        |  without compiling; `"scope":"module"` after changing an API), then run `compile` and `test` before
        |  declaring the work done.
        |- For Scala symbols use `glob-search` (find or list, `kinds` to narrow), `inspect` (members and
-       |  signatures), `symbol-location` (source location) and `get-usages` (references, before a rename or
-       |  signature change) rather than text search or guessing APIs. JavaDoc/ScalaDoc
+       |  signatures), `symbol-location` (source location), `get-symbol-source` (a definition's source) and
+       |  `get-usages` (references, before a rename or signature change) rather than text search or
+       |  guessing APIs. JavaDoc/ScalaDoc
        |  lookups are the proxied javadocs.dev tools of the same server.
        |""".stripMargin

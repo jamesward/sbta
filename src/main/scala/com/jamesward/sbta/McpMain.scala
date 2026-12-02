@@ -139,7 +139,7 @@ object McpMain:
       // The tools that run sbt commands, which can take minutes: a slow call becomes an MCP task.
       val sbtCommands = (List(sbtTaskTool(tools), listTasksTool(tools)) ++ BuildTools.all(tools.run)).map(BuildTools.asTask(_))
       val handlers =
-        sbtCommands ++ List(globSearchTool(code), inspectTool(code), locationTool(code), usagesTool(code), checkTool(code), updateTool(updates))
+        sbtCommands ++ List(globSearchTool(code), inspectTool(code), locationTool(code), usagesTool(code), sourceTool(code), checkTool(code), updateTool(updates))
       val withBuildTools = handlers.map(updates.withNote).foldLeft(core)(_.tool(_))
       docsUrl match
         case Some(url) => withBuildTools.toolSource(updates.withNote(ProxyToolSource(url, log)))
@@ -163,7 +163,7 @@ object McpMain:
     "Tools for driving this Scala/sbt build through its sbt server. Structured build tools return data: " +
       "`compile`, `test`, `run`, `clean`, `publish-local`, `projects`, `test-names`, `main-classes`, " +
       "`dependencies` and `show`. `sbt-task` runs any other sbt command, and `list-tasks` lists the tasks. " +
-      "Search/inspect Scala 3 symbols read from TASTy (`glob-search`, `inspect`, `symbol-location`, `get-usages`), and `check` " +
+      "Search/inspect Scala 3 symbols read from TASTy (`glob-search`, `inspect`, `symbol-location`, `get-usages`, `get-symbol-source`), and `check` " +
       "Scala 3 sources quickly without compiling. Commands run on sbt's command loop " +
       "one at a time (shared with any other sbt client); cancelling a call cancels its command. " +
       "For a client that supports MCP tasks, an sbt command still running after 10 s continues as a task, " +
@@ -325,6 +325,20 @@ object McpMain:
       .annotations(readOnly = OptBool.True)
       .handle[Any, Throwable, SymbolArgs, String] { (args: SymbolArgs) =>
         ZIO.attemptBlockingInterrupt(code.usages(args.symbol))
+      }
+
+  private def sourceTool(code: CodeTools): McpToolHandler =
+    McpTool("get-symbol-source")
+      .description(
+        "Return the source of a Scala 3 symbol's definition in this build, with its doc comment and annotations, " +
+          "read from the positions in its TASTy: `path:startLine-endLine`, then the lines. Name it as for `inspect`: " +
+          "a class, trait or object with its companion (`Foo$` for the companion alone), a type, or a member with all " +
+          "its overloads (`com.example.Service.run`). Use it instead of searching files for `def run` and reading " +
+          "around it. For a dependency's symbol it gives the file and lines as compiled, for the javadocs.dev tools."
+      )
+      .annotations(readOnly = OptBool.True)
+      .handle[Any, Throwable, SymbolArgs, String] { (args: SymbolArgs) =>
+        ZIO.attemptBlockingInterrupt(code.symbolSource(args.symbol))
       }
 
   private def locationTool(code: CodeTools): McpToolHandler =

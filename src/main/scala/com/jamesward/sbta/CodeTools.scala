@@ -375,6 +375,35 @@ final class CodeTools(server: SbtServer, log: String => Unit, docsTools: Boolean
           lines ++ more.toList).mkString("\n")
     withNote(body, note)
 
+  /**
+   * The source of a symbol's definitions (a class with its companion, a type, or a
+   * member with all its overloads), each with its doc comment and annotations, from the
+   * positions in the build's TASTy. A dependency's (whose sources aren't here) is named
+   * with its lines, for the javadocs.dev tools.
+   */
+  def symbolSource(symbol: String): String =
+    val note = refreshSymbols()
+    val body = SymbolIndexState.definitionsResult(symbol.trim) match
+      case SymbolIndexState.QueryResult.Unavailable(message) => message
+      case SymbolIndexState.QueryResult.Available(None)      => CodeTools.notFound(symbol, docsTools)
+      case SymbolIndexState.QueryResult.Available(Some(Nil)) =>
+        s"no source positions for ${symbol.trim} (a Java symbol, or TASTy without positions). ${CodeTools.docsHint(docsTools)}".trim
+      case SymbolIndexState.QueryResult.Available(Some(definitions)) =>
+        definitions.map { d =>
+          val (shown, lines) = sourceLines(d.path)
+          if lines.isEmpty then
+            s"${shown}:${d.startLine}-${d.endLine}: not in this build (a dependency, as it was compiled).${CodeTools.docsHint(docsTools)}" +
+              (if docsTools then " Pass these lines as `startLine`/`endLine`." else "")
+          else
+            val start = CodeTools.withPreamble(lines, d.startLine)
+            val end   = math.min(d.endLine, lines.size)
+            val shownEnd = math.min(end, start + CodeTools.MaxSourceLines - 1)
+            val more =
+              if shownEnd < end then s"\n… (${end - shownEnd} more lines, to line $end: read them from the file)" else ""
+            s"$shown:$start-$end\n" + lines.slice(start - 1, shownEnd).mkString("\n") + more
+        }.mkString("\n\n")
+    withNote(body, note)
+
   /** A source path as compiled (relative to the build root, or absolute): as shown, and its lines (none if unreadable). */
   private def sourceLines(path: String): (String, Vector[String]) =
     try
@@ -420,6 +449,28 @@ object CodeTools:
       " For a dependency's sources: `symbol_to_artifact` finds the artifact of a class, then `list_source_files` " +
         "and `get_source_file` read them."
     else ""
+
+  /** At most this many lines of one definition are returned. */
+  val MaxSourceLines = 400
+
+  /**
+   * The first line of a definition starting at `start` (1-based), moved up over the
+   * doc comment and annotations right above it.
+   */
+  def withPreamble(lines: Vector[String], start: Int): Int =
+    @scala.annotation.tailrec
+    def up(line: Int): Int =
+      val above = line - 1
+      if above < 1 then line
+      else
+        val text = lines(above - 1).trim
+        if text.startsWith("@") then up(above)
+        else if text.endsWith("*/") then
+          (above to 1 by -1).find(i => lines(i - 1).contains("/*")) match
+            case Some(opening) => up(opening)
+            case None          => line
+        else line
+    up(start)
 
   /** At most this many usages are listed (all are counted). */
   val MaxUsages = 500
