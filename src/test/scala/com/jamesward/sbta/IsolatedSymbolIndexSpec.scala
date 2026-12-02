@@ -105,6 +105,7 @@ object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
             all.exists(h => h.kind == "object" && h.fqn == "isolatedfixture.Registry$"),
             !all.exists(_.fqn == "isolatedfixture.Registry"),
             all.forall(h => SymbolIndexKinds.contains(h.kind)),
+            !all.exists(_.fqn.endsWith("<init>")),
             traits.map(_.fqn) == List("isolatedfixture.Codec"),
             packages.map(h => (h.kind, h.fqn)) == List(("package", "isolatedfixture")),
             valsAndMethods.exists(h => h.kind == "val" && h.fqn == "isolatedfixture.Registry$.default"),
