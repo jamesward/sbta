@@ -257,10 +257,13 @@ object McpMain:
 
   final case class GlobSearchArgs(
       // Other search tools call this `pattern`, and agents do too: accept that as well.
-      @description("What to search for: an unqualified name or glob (`*Service`, `Foo*`); `*` (or empty) with `inPackage` lists the package.")
+      @description(
+        "What to search for: a name or glob (`*Service`, `Foo*`), optionally qualified by its package, class or object " +
+          "(`com.example.Api.Version*`); `*` (or empty) with `inPackage` lists the package."
+      )
       @fieldNameAliases("pattern")
       query: String,
-      @description("Restrict to a package, e.g. `com.example` (recommended).") inPackage: Option[String] = None,
+      @description("Restrict to a package, e.g. `com.example` (recommended), or to a class's or object's members.") inPackage: Option[String] = None,
       @description("Only symbols of these kinds. Default: every kind but `package` (packages are found only when asked for).")
       kinds: Option[List[SymbolKind]] = None,
   )
