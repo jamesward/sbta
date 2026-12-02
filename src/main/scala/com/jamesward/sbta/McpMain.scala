@@ -42,12 +42,14 @@ object McpMain:
       @description("An sbt command line, as typed at the sbt shell: `reload`, `scalafmtAll`, `clean; compile`, `core / Test / console`…")
       command: String,
       @description(BuildTools.LogFilterDoc) logFilter: Option[String] = None,
+      @description(BuildTools.BuildDoc) build: Option[String] = None,
   )
   object SbtTaskArgs { given Schema[SbtTaskArgs] = DeriveSchema.gen[SbtTaskArgs] }
 
   final case class ListTasksArgs(
       @description("Include tasks without a description.") all: Option[Boolean] = None,
       @description("Return detailed help (`help <task>`) for one task instead of the list.") task: Option[String] = None,
+      @description(BuildTools.BuildDoc) build: Option[String] = None,
   )
   object ListTasksArgs { given Schema[ListTasksArgs] = DeriveSchema.gen[ListTasksArgs] }
 
@@ -137,7 +139,8 @@ object McpMain:
         .withExtensions(extensions)
         .resourceSource(skills.resources)
       // The tools that run sbt commands, which can take minutes: a slow call becomes an MCP task.
-      val sbtCommands = (List(sbtTaskTool(tools), listTasksTool(tools)) ++ BuildTools.all(tools.run)).map(BuildTools.asTask(_))
+      val builds      = Builds(base, tools, log)
+      val sbtCommands = (List(sbtTaskTool(builds), listTasksTool(builds)) ++ BuildTools.all(builds.run)).map(BuildTools.asTask(_))
       val handlers =
         sbtCommands ++ List(globSearchTool(code), inspectTool(code), locationTool(code), usagesTool(code), sourceTool(code), checkTool(code), updateTool(updates))
       val withBuildTools = handlers.map(updates.withNote).foldLeft(core)(_.tool(_))
@@ -369,7 +372,11 @@ object McpMain:
         ZIO.attemptBlockingInterrupt(code.check(args.files, args.content, args.scope))
       }
 
-  private def sbtTaskTool(tools: SbtTools): McpToolHandler =
+  /** `f` on the tools of the build `build` names; a build that can't be driven fails the call (inside [[Activity.reporting]]). */
+  private def inBuild(builds: Builds, build: Option[String])(f: SbtTools => String): String =
+    builds.tools(build).fold(error => throw IllegalArgumentException(error), f)
+
+  private def sbtTaskTool(builds: Builds): McpToolHandler =
     McpTool("sbt-task")
       .description(
         "Run any sbt command line in this build and return its status (`[ok] <cmd>` or `[error] <cmd>: …`), the " +
@@ -381,10 +388,10 @@ object McpMain:
       )
       .annotations(destructive = OptBool.True, openWorld = OptBool.True)
       .handleWithContext[Any, Throwable, SbtTaskArgs, String] { (args: SbtTaskArgs, ctx: McpToolContext) =>
-        Activity.reporting(ctx, BuildTools.ReportEvery)(tools.sbtTask(args.command, args.logFilter))
+        Activity.reporting(ctx, BuildTools.ReportEvery)(inBuild(builds, args.build)(_.sbtTask(args.command, args.logFilter)))
       }
 
-  private def listTasksTool(tools: SbtTools): McpToolHandler =
+  private def listTasksTool(builds: Builds): McpToolHandler =
     McpTool("list-tasks")
       .description(
         "List the build's tasks with their descriptions (sbt's `tasks`; `all` for every task, `tasks -V`), or with " +
@@ -392,7 +399,7 @@ object McpMain:
       )
       .annotations(readOnly = OptBool.True)
       .handleWithContext[Any, Throwable, ListTasksArgs, String] { (args: ListTasksArgs, ctx: McpToolContext) =>
-        Activity.reporting(ctx, BuildTools.ReportEvery)(tools.listTasks(args.all.contains(true), args.task))
+        Activity.reporting(ctx, BuildTools.ReportEvery)(inBuild(builds, args.build)(_.listTasks(args.all.contains(true), args.task)))
       }
 
   /**
