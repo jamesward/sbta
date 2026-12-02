@@ -84,9 +84,10 @@ object SymbolIndex {
     def add(kind: String, sym: Symbol, name: String): Unit =
       if out.size < limit && wanted(kind) && matches(name) then out += Hit(kind, fqn(sym))
 
-    // An object's value duplicates its module class, which is reported as the object.
+    // An object's value duplicates its module class, which is reported as the object; a
+    // constructor is its class.
     def addTerm(t: TermSymbol): Unit =
-      if !t.isModuleVal && visible(t) then add(if t.isMethod then "method" else "val", t, t.name.toString)
+      if !t.isModuleVal && t.name.toString != "<init>" && visible(t) then add(if t.isMethod then "method" else "val", t, t.name.toString)
 
     def addMember(sym: TermOrTypeSymbol): Unit =
       if out.size < limit && withinBudget then
