@@ -1,11 +1,14 @@
 package com.jamesward.sbta
 
-import java.nio.file.{ Path, Paths }
+import java.nio.file.{ Files, Path, Paths }
 
 import zio.*
 import zio.test.*
 
 object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
+
+  /** The kinds `glob-search` reports: `SymbolKind`'s ids. */
+  private val SymbolIndexKinds = SymbolKind.values.map(_.id).toSet
 
   private def codePath(clazz: Class[?]): Path =
     Paths.get(clazz.getProtectionDomain.getCodeSource.getLocation.toURI)
@@ -19,7 +22,7 @@ object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
           codePath(classOf[scala.deriving.Mirror]),
         ).distinct
         val searchEntries = List(codePath(classOf[isolatedfixture.Probe]))
-        val session = IsolatedSymbolIndex.open(entries, searchEntries, scala.util.Properties.versionNumberString)
+        val session = IsolatedSymbolIndex.open(entries, searchEntries, searchEntries, scala.util.Properties.versionNumberString)
         try
           // A cold search reads the classpath first and has a 10 s budget, which a loaded
           // machine (the launcher specs run alongside) can exceed: warm the index up.
@@ -44,6 +47,10 @@ object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
           val dependencyPackage = session.globSearch("*", Some("scala.deriving"), 100)
           val globbed           = session.globSearch("*Cod?c*", Some("isolatedfixture"), 100)
           val anchored          = session.globSearch("Prob*", Some("isolatedfixture"), 100)
+          val all               = session.globSearch("*", Some("isolatedfixture"), 1000)
+          val traits            = session.globSearch("*", Some("isolatedfixture"), 1000, Set("trait"))
+          val packages          = session.globSearch("*fixture", None, 100, Set("package"))
+          val valsAndMethods    = session.globSearch("*", Some("isolatedfixture"), 1000, Set("val", "method"))
           assertTrue(
             session.isIsolated,
             session.readerVersion.startsWith("1.10"), // the reader for this spec's Scala (3.10)
@@ -90,6 +97,65 @@ object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
             anchored.exists(_.fqn == "isolatedfixture.Probe"),
             !anchored.exists(_.fqn == "isolatedfixture.defaultProbe"),
             opaqueLocation.exists(_.contains("Probe.scala:")),
+            // Kinds: packages only when asked for, and an object once (as `object`, not also its value).
+            !all.exists(_.kind == "package"),
+            all.exists(h => h.kind == "object" && h.fqn == "isolatedfixture.Registry$"),
+            !all.exists(_.fqn == "isolatedfixture.Registry"),
+            all.forall(h => SymbolIndexKinds.contains(h.kind)),
+            traits.map(_.fqn) == List("isolatedfixture.Codec"),
+            packages.map(h => (h.kind, h.fqn)) == List(("package", "isolatedfixture")),
+            valsAndMethods.exists(h => h.kind == "val" && h.fqn == "isolatedfixture.Registry$.default"),
+            valsAndMethods.exists(h => h.kind == "method" && h.fqn == "isolatedfixture.Probe.ping"),
+            valsAndMethods.forall(h => h.kind == "val" || h.kind == "method"),
+          )
+        finally session.close()
+      }
+    },
+    test("get-usages finds a symbol's references in the build's code, each at its name") {
+      ZIO.attempt {
+        val own     = List(codePath(classOf[isolatedfixture.Probe]))
+        val entries = (own ++ List(codePath(classOf[scala.Option[?]]), codePath(classOf[scala.deriving.Mirror]))).distinct
+        val session = IsolatedSymbolIndex.open(entries, own, own, scala.util.Properties.versionNumberString)
+        try
+          def usages(fqn: String) = session.usages(fqn)
+          // The source line of each usage, from its column: it starts with the symbol's name.
+          def at(u: IsolatedSymbolIndex.Usage): String =
+            Files.readAllLines(Paths.get(u.path)).get(u.line - 1).drop(u.column - 1)
+          def lines(found: Option[List[IsolatedSymbolIndex.Usage]], file: String) =
+            found.toList.flatten.filter(_.path.endsWith(file)).map(u => Files.readAllLines(Paths.get(u.path)).get(u.line - 1).trim)
+          val ping    = usages("isolatedfixture.Probe.ping")
+          val probe   = usages("isolatedfixture.Probe")
+          val version = usages("isolatedfixture.Registry.Version")
+          val greet   = usages("isolatedfixture.greet")
+          val point   = usages("isolatedfixture.Point")
+          val missing = usages("isolatedfixture.Nope")
+          val named   = List(ping -> "ping", probe -> "Probe", version -> "Version", greet -> "greet", point -> "Point")
+          assertTrue(
+            // A call, a call in a lambda, and a call to an override.
+            lines(ping, "Uses.scala").toSet == Set(
+              "def pinged: String = probe.ping",
+              "def throughOverride: String = LoudProbe().ping",
+              "def inLambda: List[String] = List(probe).map(_.ping)",
+            ),
+            // A type, a construction, a type test and a parent; in another file too.
+            Set("val probe: Probe = Probe()", "case _: Probe => true", "class LoudProbe extends Probe:")
+              .subsetOf(lines(probe, "Uses.scala").toSet),
+            lines(probe, "Uses.scala").count(_ == "val probe: Probe = Probe()") == 2,
+            lines(probe, "package.scala") == List("given defaultProbe: Probe = Probe()", "given defaultProbe: Probe = Probe()"),
+            // A type argument and its companion's member; an import in an object, and what it imports.
+            Set(
+              "def versions: List[Version] = List(Version.parse(\"2\"), Registry.default)",
+              "import isolatedfixture.Registry.Version",
+              "def third: Version = Version.parse(\"3\")",
+            ).subsetOf(lines(version, "Uses.scala").toSet),
+            // Its own file's references, where it is defined.
+            lines(version, "Probe.scala").contains("val default: Version = Version.parse(\"1\")"),
+            lines(greet, "Uses.scala") == List("def greeting: String = greet(\"you\")"),
+            // A case class: its type, its pattern and its `apply`, and nothing the compiler generated.
+            Set("def xOf(p: Point): Int = p match", "case Point(x, _) => x", "val origin: Point = Point(0, 0)")
+              .subsetOf(lines(point, "Uses.scala").toSet),
+            named.forall((found, name) => found.exists(_.nonEmpty) && found.toList.flatten.forall(at(_).startsWith(name))),
+            missing.isEmpty,
           )
         finally session.close()
       }

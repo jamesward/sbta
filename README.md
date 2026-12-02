@@ -102,7 +102,7 @@ that just stops means the server got `SIGKILL` or crashed. sbt's startup output 
 | `show` | A setting's value (as JSON when sbt can write it), or a task's result |
 | `sbt-task`, `list-tasks` | Run any sbt command line; list the tasks |
 | `check` | Type-check Scala 3 files without compiling, with the module's own compiler (warm, in sbta), never waiting behind sbt |
-| `glob-search`, `inspect`, `symbol-location` | Scala 3 symbols from TASTy (3.3–3.10): search (a name or a glob such as `*Version*`; a dependency's package with `inPackage`), members as Scala signatures, source location. A class, trait or object, also one nested in an object, with its companion's members (`Foo$` for the companion alone); a type (such as an opaque type) or member inside an object, e.g. `com.example.Api.Version`; or a package, with its top-level definitions |
+| `glob-search`, `inspect`, `symbol-location`, `get-usages` | Scala 3 symbols from TASTy (3.3–3.10): search (a name or a glob such as `*Version*`; a dependency's package with `inPackage`; `kinds` such as `["class","trait"]`), members as Scala signatures, source location, and references in the build's main and test code (calls, also through an override; types written in the source; patterns; imports inside a class or object; not calls to `inline` methods). A class, trait or object, also one nested in an object, with its companion's members (`Foo$` for the companion alone); a type (such as an opaque type) or member inside an object, e.g. `com.example.Api.Version`; or a package, with its top-level definitions |
 | `update-sbta` | Update the build's `sbta` and `sbta.bat` to the newest (or a given) release |
 
 Plus the [javadocs.dev](https://www.javadocs.dev/mcp) tools, proxied. Commands run on

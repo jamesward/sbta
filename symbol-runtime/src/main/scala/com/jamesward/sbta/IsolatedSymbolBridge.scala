@@ -19,26 +19,45 @@ import tastyquery.Contexts.Context
  */
 object IsolatedSymbolBridge:
 
-  private final case class BridgeContext(context: Context, searchEntries: List[ClasspathEntry])
+  /**
+   * @param searchEntries the build's own entries `globSearch` searches
+   * @param usageEntries  the build's own entries `usages` reads (its test code too)
+   */
+  private final case class BridgeContext(
+      context: Context,
+      searchEntries: List[ClasspathEntry],
+      usageEntries: List[ClasspathEntry],
+  )
 
-  def create(entries: java.util.List[Path], searchEntries: java.util.List[Path]): Object =
+  def create(
+      entries: java.util.List[Path],
+      searchEntries: java.util.List[Path],
+      usageEntries: java.util.List[Path],
+  ): Object =
     val paths     = entries.asScala.toList
     val classpath = LazyClasspath.read(paths ++ jrtBase)
     val byPath    = paths.zip(classpath).toMap
-    val searchable = searchEntries.asScala.toList.flatMap(byPath.get)
-    BridgeContext(Context.initialize(classpath), searchable)
+    BridgeContext(
+      Context.initialize(classpath),
+      searchEntries.asScala.toList.flatMap(byPath.get),
+      usageEntries.asScala.toList.flatMap(byPath.get),
+    )
 
-  /** Each result is encoded as `kind\u0000fully.qualified.Name`. */
+  /**
+   * Each result is encoded as `kind\u0000fully.qualified.Name`. `kinds` are
+   * [[SymbolIndex.Kinds]]; empty for every kind but packages.
+   */
   def globSearch(
       context: Object,
       query: String,
       inPackage: String,
       limit: Int,
+      kinds: java.util.List[String],
   ): java.util.List[String] =
     val bridgeContext = context.asInstanceOf[BridgeContext]
     given Context = bridgeContext.context
     SymbolIndex
-      .globSearch(query, Option(inPackage), limit, bridgeContext.searchEntries)
+      .globSearch(query, Option(inPackage), limit, bridgeContext.searchEntries, kinds.asScala.toSet)
       .map(hit => s"${hit.kind}\u0000${hit.fqn}")
       .asJava
 
@@ -46,6 +65,17 @@ object IsolatedSymbolBridge:
   def inspect(context: Object, fqn: String): String =
     given Context = context.asInstanceOf[BridgeContext].context
     SymbolIndex.inspect(fqn).orNull
+
+  /**
+   * Each usage is encoded as `path\u0000line\u0000column`; null when the symbol
+   * cannot be found.
+   */
+  def usages(context: Object, fqn: String): java.util.List[String] =
+    val bridgeContext = context.asInstanceOf[BridgeContext]
+    given Context = bridgeContext.context
+    SymbolUsages.find(fqn, bridgeContext.usageEntries)
+      .map(_.map(u => s"${u.path}\u0000${u.line}\u0000${u.column}").asJava)
+      .orNull
 
   /** Returns null when no source position is available. */
   def location(context: Object, fqn: String): String =

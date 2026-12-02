@@ -5,6 +5,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 import scala.util.control.NonFatal
 
+import zio.schema.{ DeriveSchema, Schema }
+import zio.schema.annotation.caseName
+
 
 /**
  * Process-global holder for the classpath entries the MCP symbol tools read.
@@ -25,6 +28,7 @@ object SymbolIndexState {
   private final case class Entry(
       entries: List[Path],
       searchEntries: List[Path],
+      usageEntries: List[Path],
       fingerprint: Vector[String],
       targetScalaVersion: String,
       session: Option[IsolatedSymbolIndex.Session],
@@ -44,21 +48,24 @@ object SymbolIndexState {
       fingerprint: Vector[String],
       targetScalaVersion: String = scala.util.Properties.versionNumberString,
       searchEntries: List[Path] = Nil,
+      usageEntries: List[Path] = Nil,
   ): Unit = synchronized {
     val effectiveSearchEntries = if searchEntries.nonEmpty then searchEntries else entries
+    val effectiveUsageEntries  = if usageEntries.nonEmpty then usageEntries else effectiveSearchEntries
     val previous = byProject.get.get(projectId)
     val keptSession = previous
       .filter(entry =>
         entry.fingerprint == fingerprint &&
           entry.targetScalaVersion == targetScalaVersion &&
-          entry.searchEntries == effectiveSearchEntries
+          entry.searchEntries == effectiveSearchEntries &&
+          entry.usageEntries == effectiveUsageEntries
       )
       .flatMap(_.session)
     if keptSession.isEmpty then previous.flatMap(_.session).foreach(_.close())
     byProject.set(
       byProject.get.updated(
         projectId,
-        Entry(entries, effectiveSearchEntries, fingerprint, targetScalaVersion, keptSession),
+        Entry(entries, effectiveSearchEntries, effectiveUsageEntries, fingerprint, targetScalaVersion, keptSession),
       )
     )
     active.set(Some(projectId))
@@ -90,8 +97,9 @@ object SymbolIndexState {
       query: String,
       inPackage: Option[String] = None,
       limit: Int = 100,
+      kinds: Set[SymbolKind] = Set.empty,
   ): QueryResult[List[Hit]] =
-    withSession(_.globSearch(query, inPackage, limit).map(hit => Hit(hit.kind, hit.fqn)))
+    withSession(_.globSearch(query, inPackage, limit, kinds.map(_.id)).map(hit => Hit(hit.kind, hit.fqn)))
 
   def globSearch(query: String, inPackage: Option[String] = None, limit: Int = 100): Option[List[Hit]] =
     globSearchResult(query, inPackage, limit).toOption
@@ -101,6 +109,10 @@ object SymbolIndexState {
 
   def inspect(fqn: String): Option[String] =
     inspectResult(fqn).toOption.flatten
+
+  /** The references to a symbol in the build's own code; None when it cannot be found. */
+  def usagesResult(fqn: String): QueryResult[Option[List[IsolatedSymbolIndex.Usage]]] =
+    withSession(_.usages(fqn))
 
   def locationResult(fqn: String): QueryResult[Option[String]] =
     withSession(_.location(fqn))
@@ -130,15 +142,15 @@ object SymbolIndexState {
       case Some(projectId) =>
         byProject.get.get(projectId) match {
           case None => Unavailable("symbol index is not ready")
-          case Some(Entry(_, _, _, _, Some(session))) => attempt(operation(session))
-          case Some(Entry(entries, searchEntries, fingerprint, targetScalaVersion, None)) if entries.nonEmpty =>
-            attempt(IsolatedSymbolIndex.open(entries, searchEntries, targetScalaVersion)) match {
+          case Some(Entry(_, _, _, _, _, Some(session))) => attempt(operation(session))
+          case Some(Entry(entries, searchEntries, usageEntries, fingerprint, targetScalaVersion, None)) if entries.nonEmpty =>
+            attempt(IsolatedSymbolIndex.open(entries, searchEntries, usageEntries, targetScalaVersion)) match {
               case Unavailable(message) => Unavailable(message)
               case Available(session) =>
                 byProject.set(
                   byProject.get.updated(
                     projectId,
-                    Entry(entries, searchEntries, fingerprint, targetScalaVersion, Some(session)),
+                    Entry(entries, searchEntries, usageEntries, fingerprint, targetScalaVersion, Some(session)),
                   )
                 )
                 attempt(operation(session))
@@ -156,3 +168,20 @@ object SymbolIndexState {
         QueryResult.Unavailable(s"symbol reader unavailable: $message")
     }
 }
+
+/**
+ * A kind of symbol `glob-search` reports and filters by. The ids are the symbol
+ * runtime's (`SymbolIndex.Kinds`), which runs in its own classloader and can't share
+ * this type.
+ */
+enum SymbolKind(val id: String) derives CanEqual:
+  @caseName("package") case Package extends SymbolKind("package")
+  @caseName("class") case Class extends SymbolKind("class")
+  @caseName("trait") case Trait extends SymbolKind("trait")
+  @caseName("object") case Object extends SymbolKind("object")
+  @caseName("method") case Method extends SymbolKind("method")
+  @caseName("val") case Val extends SymbolKind("val")
+  @caseName("type") case Type extends SymbolKind("type")
+
+object SymbolKind:
+  given Schema[SymbolKind] = DeriveSchema.gen[SymbolKind]
