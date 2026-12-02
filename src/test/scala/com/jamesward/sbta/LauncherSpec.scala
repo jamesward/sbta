@@ -417,8 +417,10 @@ object LauncherSpec extends ZIOSpecDefault:
           !same.contains("reloaded"), // unchanged: nothing to do
           same.contains("on"),
           env.contains("restarted sbt with SBTA_PROBE set"),
-          env.contains("[info] set"),
-          after.contains("[info] set"),
+          // `show` prints the value after a tab, which the JSON text escapes.
+          env.contains("\\tset"),
+          after.contains("\\tset"),
+          !after.contains("unset"),
           !after.contains("restarted"),
         )
       }
