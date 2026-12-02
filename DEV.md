@@ -190,6 +190,11 @@ these engines started.
   and packages only when `kinds` asks for them. A package's own definitions are listed
   before their members, so a top-level class isn't crowded out by members containing the
   query.
+- **Other builds** (`Builds`): the build tools, `sbt-task` and `list-tasks` take `build`, a
+  directory (relative to this build's root, or absolute) of another sbt build. Each
+  gets its own `SbtServer` and `SbtTools` on first use, kept for the MCP server's life;
+  its sbt server is started as this build's is (with its own `./sbta` or `sbt`) and,
+  like it, left running. The symbol tools and `check` cover this build only.
 - **`get-symbol-source`** (`SymbolSources`) resolves a name as `get-usages` does and
   returns each definition's lines from its tree's position in TASTy, moved up over the
   doc comment and annotations right above it (`CodeTools.withPreamble`). A definition
