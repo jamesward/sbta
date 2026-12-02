@@ -40,7 +40,8 @@ object McpMain:
 
   final case class SbtTaskArgs(
       @description("An sbt command line, as typed at the sbt shell: `reload`, `scalafmtAll`, `clean; compile`, `core / Test / console`…")
-      command: String
+      command: String,
+      @description(BuildTools.LogFilterDoc) logFilter: Option[String] = None,
   )
   object SbtTaskArgs { given Schema[SbtTaskArgs] = DeriveSchema.gen[SbtTaskArgs] }
 
@@ -355,14 +356,15 @@ object McpMain:
     McpTool("sbt-task")
       .description(
         "Run any sbt command line in this build and return its status (`[ok] <cmd>` or `[error] <cmd>: …`), the " +
-          "elapsed time and the captured console output (compiler errors and warnings, test output and failures). " +
+          "elapsed time, the output's warnings and errors (and its last lines when it failed; `logFilter` picks other " +
+          "lines, e.g. `tests passed|✗`), and the file holding the whole output. " +
           "It runs on sbt's command loop like a command typed at the sbt shell, after any command already running. " +
           "Prefer the structured tools (`compile`, `test`, `run`, …) where one fits. Use this for anything else, " +
           "e.g. `reload`, `set …`, `scalafmtAll`, or chains like `clean; compile`."
       )
       .annotations(destructive = OptBool.True, openWorld = OptBool.True)
       .handleWithContext[Any, Throwable, SbtTaskArgs, String] { (args: SbtTaskArgs, ctx: McpToolContext) =>
-        Activity.reporting(ctx, BuildTools.ReportEvery)(tools.sbtTask(args.command))
+        Activity.reporting(ctx, BuildTools.ReportEvery)(tools.sbtTask(args.command, args.logFilter))
       }
 
   private def listTasksTool(tools: SbtTools): McpToolHandler =

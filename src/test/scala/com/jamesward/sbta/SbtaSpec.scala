@@ -502,7 +502,7 @@ object SbtaSpec extends ZIOSpecDefault:
       import com.jamesward.ziohttp.mcp.client.*
       import zio.http.{ Client, Server }
       val result =
-        """{"command":"compile","success":true,"elapsedMs":1,"errorCount":0,"warningCount":0,"problems":[],"log":"","logTruncated":false}"""
+        """{"command":"compile","success":true,"elapsedMs":1,"errorCount":0,"warningCount":0,"problems":[],"log":"","logTruncated":false,"logLines":0}"""
       // As SbtTools.run: what the call's sessions would report, and the slow project takes a while.
       val run: BuildTools.Run = (_, args) =>
         val slow = args.contains("project")
