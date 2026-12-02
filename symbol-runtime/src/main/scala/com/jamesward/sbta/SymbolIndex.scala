@@ -44,7 +44,17 @@ object SymbolIndex {
       searchEntries: List[ClasspathEntry] = Nil,
       kinds: Set[String] = Set.empty,
   )(using ctx: Context): List[Hit] = {
-    val q             = query.toLowerCase.trim
+    // A qualified query (`com.example.Api.Version*`) names its scope: a package, or a
+    // class or object whose members are searched.
+    val (scope, name) = query.trim.lastIndexOf('.') match {
+      case dot if dot > 0 => (Some(query.trim.take(dot)), query.trim.drop(dot + 1))
+      case _              => (None, query.trim)
+    }
+    val within: Option[String] = (inPackage.map(_.trim).filter(_.nonEmpty), scope) match {
+      case (Some(p), Some(s)) => Some(if s == p || s.startsWith(p + ".") then s else s"$p.$s")
+      case (p, s)             => p.orElse(s)
+    }
+    val q             = name.toLowerCase
     val listAll       = q.isEmpty || q == "*"
     val out           = mutable.ListBuffer.empty[Hit]
     val deadlineNanos = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10)
@@ -74,9 +84,10 @@ object SymbolIndex {
     def add(kind: String, sym: Symbol, name: String): Unit =
       if out.size < limit && wanted(kind) && matches(name) then out += Hit(kind, fqn(sym))
 
-    // An object's value duplicates its module class, which is reported as the object.
+    // An object's value duplicates its module class, which is reported as the object; a
+    // constructor is its class.
     def addTerm(t: TermSymbol): Unit =
-      if !t.isModuleVal && visible(t) then add(if t.isMethod then "method" else "val", t, t.name.toString)
+      if !t.isModuleVal && t.name.toString != "<init>" && visible(t) then add(if t.isMethod then "method" else "val", t, t.name.toString)
 
     def addMember(sym: TermOrTypeSymbol): Unit =
       if out.size < limit && withinBudget then
@@ -124,11 +135,13 @@ object SymbolIndex {
         visited += 1
         guarded { addSelf(sym); descend(sym) }
 
+    // An object's members are `Api$.Version`: compared as `Api.Version`.
+    def plain(fullName: String): String = fullName.replace("$.", ".").stripSuffix("$")
+    def inScope(fullName: String): Boolean =
+      within.forall { w => val f = plain(fullName); f == w || f.startsWith(w + ".") }
+    // A top-level symbol in the scope, or one the scope is inside of (an object's member object).
     def inRequestedPackage(sym: Symbol): Boolean =
-      inPackage.forall { pkg =>
-        val fullName = fqn(sym)
-        fullName == pkg || fullName.startsWith(pkg + ".")
-      }
+      within.forall { w => val f = plain(fqn(sym)); f == w || f.startsWith(w + ".") || w.startsWith(f + ".") }
 
     /** The packages a top-level symbol is in, innermost first, up to (not including) the root. */
     def packagesOf(sym: Symbol): List[PackageSymbol] =
@@ -153,11 +166,9 @@ object SymbolIndex {
           .filter(inRequestedPackage)
           .toList
       else
-        inPackage match {
-          case Some(pkg) =>
-            try List(ctx.findPackage(pkg))
-            catch { case NonFatal(_) => Nil }
-          case None => List(ctx.defn.RootPackage)
+        within match {
+          case Some(pkg) => scopeSymbol(pkg).toList
+          case None      => List(ctx.defn.RootPackage)
         }
     // The build's own packages: those its top-level symbols are in (within `inPackage`).
     if searchEntries.nonEmpty && wanted("package") then
@@ -168,9 +179,15 @@ object SymbolIndex {
     // A package the build's own entries have nothing in: a dependency's, read from the
     // whole classpath (which isn't enumerated otherwise).
     if (out.isEmpty && searchEntries.nonEmpty)
-      inPackage.foreach(pkg => attempt(ctx.findPackage(pkg)).foreach(visit))
-    out.toList.distinct
+      within.foreach(pkg => scopeSymbol(pkg).foreach(visit))
+    out.toList.distinct.filter(h => inScope(h.fqn))
   }
+
+  /** A scope by name: a package, or else a class or object (whose members are searched). */
+  private def scopeSymbol(name: String)(using ctx: Context): Option[Symbol] =
+    attempt(ctx.findPackage(name))
+      .orElse(attempt(ctx.findStaticModuleClass(name)))
+      .orElse(findClass(name))
 
   /**
    * A symbol by fully-qualified name, with its members as Scala signatures: a class,

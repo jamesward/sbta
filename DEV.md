@@ -183,11 +183,30 @@ these engines started.
   `$default$` getters, `writeReplace` or an object's constructor), rendered as Scala by
   `ScalaSignatures` from tasty-query's public types, without package prefixes.
   `glob-search` also takes `pattern` for `query` (`@fieldNameAliases`), as agents call it
-  that from other search tools. Its `kinds` (`SymbolKind`) filter inside the walk, before
+  that from other search tools, and a qualified query (`com.example.Api.Version*`): the
+  qualifier is the scope, as `inPackage` is, which may also be a class or object (its
+  members, compared without the `$` of an object's name). Its `kinds` (`SymbolKind`) filter inside the walk, before
   the result cap; an object is reported once, as its module class (not also its value),
   and packages only when `kinds` asks for them. A package's own definitions are listed
   before their members, so a top-level class isn't crowded out by members containing the
   query.
+- **Background jobs** (`Jobs`): `run-background` reads how sbt would run the main class
+  through the bridge (`fullClasspath`, which compiles; `run / mainClass`, `javaOptions`,
+  `envVars`, `fork`, `baseDirectory`, `javaHome` of the configuration) and starts that
+  JVM itself, its output to `project/target/sbta/jobs/<id>-<Main>.log` and its classpath
+  in an `@file`. sbt isn't involved after that, so the job doesn't hold sbt's command
+  loop (sbt 1's `bgRun` runs in sbt's JVM; sbt 2 hands `run` back to the client). Jobs
+  live in the MCP server's process: a shutdown hook stops them with it.
+- **Other builds** (`Builds`): the build tools, `sbt-task` and `list-tasks` take `build`, a
+  directory (relative to this build's root, or absolute) of another sbt build. Each
+  gets its own `SbtServer` and `SbtTools` on first use, kept for the MCP server's life;
+  its sbt server is started as this build's is (with its own `./sbta` or `sbt`) and,
+  like it, left running. The symbol tools and `check` cover this build only.
+- **`get-symbol-source`** (`SymbolSources`) resolves a name as `get-usages` does and
+  returns each definition's lines from its tree's position in TASTy, moved up over the
+  doc comment and annotations right above it (`CodeTools.withPreamble`). A definition
+  whose file isn't in the build (a dependency's, by the path it was compiled from) is
+  named with its lines, for the javadocs.dev tools.
 - **`get-usages`** (`SymbolUsages`) compiles the root build's main and test targets,
   then walks the typed trees of every top-level definition in their class directories
   (the index holds the test class directories and classpath too; `glob-search` still

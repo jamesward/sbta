@@ -114,6 +114,10 @@ object SymbolIndexState {
   def usagesResult(fqn: String): QueryResult[Option[List[IsolatedSymbolIndex.Usage]]] =
     withSession(_.usages(fqn))
 
+  /** Where a symbol's definitions are; None when it cannot be found. */
+  def definitionsResult(fqn: String): QueryResult[Option[List[IsolatedSymbolIndex.Definition]]] =
+    withSession(_.definitions(fqn))
+
   def locationResult(fqn: String): QueryResult[Option[String]] =
     withSession(_.location(fqn))
 

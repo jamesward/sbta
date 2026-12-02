@@ -51,6 +51,9 @@ object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
           val traits            = session.globSearch("*", Some("isolatedfixture"), 1000, Set("trait"))
           val packages          = session.globSearch("*fixture", None, 100, Set("package"))
           val valsAndMethods    = session.globSearch("*", Some("isolatedfixture"), 1000, Set("val", "method"))
+          val qualified         = session.globSearch("isolatedfixture.Registry.Vers*", None, 100)
+          val inObject          = session.globSearch("*", Some("isolatedfixture.Registry"), 100)
+          val inDependencyObject = session.globSearch("scala.Option.when", None, 100)
           assertTrue(
             session.isIsolated,
             session.readerVersion.startsWith("1.10"), // the reader for this spec's Scala (3.10)
@@ -102,11 +105,17 @@ object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
             all.exists(h => h.kind == "object" && h.fqn == "isolatedfixture.Registry$"),
             !all.exists(_.fqn == "isolatedfixture.Registry"),
             all.forall(h => SymbolIndexKinds.contains(h.kind)),
+            !all.exists(_.fqn.endsWith("<init>")),
             traits.map(_.fqn) == List("isolatedfixture.Codec"),
             packages.map(h => (h.kind, h.fqn)) == List(("package", "isolatedfixture")),
             valsAndMethods.exists(h => h.kind == "val" && h.fqn == "isolatedfixture.Registry$.default"),
             valsAndMethods.exists(h => h.kind == "method" && h.fqn == "isolatedfixture.Probe.ping"),
             valsAndMethods.forall(h => h.kind == "val" || h.kind == "method"),
+            // A qualified query, and an object as the scope: its members only.
+            qualified.map(_.fqn).toSet == Set("isolatedfixture.Registry$.Version", "isolatedfixture.Registry$.Version$"),
+            inObject.exists(_.fqn == "isolatedfixture.Registry$.default"),
+            inObject.forall(_.fqn.startsWith("isolatedfixture.Registry")),
+            inDependencyObject.map(_.fqn) == List("scala.Option$.when"),
           )
         finally session.close()
       }
@@ -129,6 +138,12 @@ object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
           val greet   = usages("isolatedfixture.greet")
           val point   = usages("isolatedfixture.Point")
           val missing = usages("isolatedfixture.Nope")
+          def source(fqn: String) = session.definitions(fqn).toList.flatten.map { d =>
+            Files.readAllLines(Paths.get(d.path)).subList(d.startLine - 1, d.endLine).toArray.mkString("\n")
+          }
+          val pingSource  = source("isolatedfixture.Probe.ping")
+          val codecSource = source("isolatedfixture.Codec")
+          val greetSource = source("isolatedfixture.greet")
           val named   = List(ping -> "ping", probe -> "Probe", version -> "Version", greet -> "greet", point -> "Point")
           assertTrue(
             // A call, a call in a lambda, and a call to an override.
@@ -156,6 +171,13 @@ object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
               .subsetOf(lines(point, "Uses.scala").toSet),
             named.forall((found, name) => found.exists(_.nonEmpty) && found.toList.flatten.forall(at(_).startsWith(name))),
             missing.isEmpty,
+            // Definitions: a member (and its override isn't one), a trait with its companion, a top-level def.
+            pingSource == List("  def ping: String = \"pong\""),
+            codecSource.size == 2,
+            codecSource.head.startsWith("trait Codec[A]:") && codecSource.head.contains("def read(s: String): A"),
+            codecSource(1).startsWith("object Codec:") && codecSource(1).contains("given listCodec"),
+            greetSource == List("def greet(name: String): String = s\"hello $name\""),
+            session.definitions("isolatedfixture.Nope").isEmpty,
           )
         finally session.close()
       }

@@ -32,6 +32,41 @@ object BuildTools:
       "or as `{<build>}id` when the id isn't unique. Default: the session's current project; " +
       "an aggregating project also runs this for the projects it aggregates."
 
+  private[sbta] final val BuildDoc =
+    "Another sbt build to run this in: its directory, absolute or relative to this build's root (e.g. " +
+      "`../zio-http-mcp`, a library changed alongside this build). Its sbt server is started if it isn't running, " +
+      "and left running. Default: this build."
+
+  private[sbta] final val EnvironmentDoc =
+    "What sbt runs this with, for a build that reads system properties (e.g. `-Dlocal` to use sibling " +
+      "checkouts) or environment variables. They stay in effect for later calls until changed."
+
+  /** A call's `environment` (see [[SbtTools.environment]] for how it reaches the tools). */
+  final case class Environment(
+      @description(
+        "System properties, set in sbt's JVM: the build definition (reloaded when they change, no restart) and " +
+          "tests and programs sbt doesn't fork see them; a forked JVM gets `javaOptions` instead."
+      )
+      systemProperties: Option[Map[String, String]] = None,
+      @description("Environment variables. sbt is restarted with them when its own differ (a JVM's environment is fixed when it starts).")
+      env: Option[Map[String, String]] = None,
+      @description("Environment variables to unset (e.g. a credential sbt shouldn't see); restarts sbt when it has them.")
+      unsetEnv: Option[List[String]] = None,
+  )
+  object Environment { given Schema[Environment] = DeriveSchema.gen[Environment] }
+
+  private[sbta] def environmentArgs(environment: Option[Environment]): Map[String, List[String]] =
+    environment.fold(Map.empty) { e =>
+      def entries(m: Option[Map[String, String]]) = m.getOrElse(Map.empty).toList.sortBy(_._1).map((k, v) => s"$k=$v")
+      Map("systemProperties" -> entries(e.systemProperties), "env" -> entries(e.env), "unsetEnv" -> e.unsetEnv.getOrElse(Nil))
+        .filter(_._2.nonEmpty)
+    }
+
+  private[sbta] final val LogFilterDoc =
+    "A regular expression (Java syntax): the result's `log` shows the output lines containing a match, e.g. " +
+      "`tests passed|\\[error\\]|Exception`. Default: an output of up to 60 lines whole; a longer one's warnings " +
+      "and errors and its last 30 lines. The whole output is saved to `logFile` either way."
+
   enum CompileConfiguration:
     case compile, test
   object CompileConfiguration:
@@ -41,6 +76,9 @@ object BuildTools:
       @description(ProjectDoc) project: Option[String] = None,
       @description("`compile` (main sources, the default) or `test` (test sources, and the main sources they depend on).")
       configuration: Option[CompileConfiguration] = None,
+      @description(LogFilterDoc) logFilter: Option[String] = None,
+      @description(EnvironmentDoc) environment: Option[Environment] = None,
+      @description(BuildDoc) build: Option[String] = None,
   )
   object CompileArgs { given Schema[CompileArgs] = DeriveSchema.gen[CompileArgs] }
 
@@ -58,6 +96,9 @@ object BuildTools:
       full: Option[Boolean] = None,
       @description("Arguments passed to the test framework (what follows `--` in `testOnly`), e.g. a ScalaTest `-z` filter.")
       frameworkArgs: Option[List[String]] = None,
+      @description(LogFilterDoc) logFilter: Option[String] = None,
+      @description(EnvironmentDoc) environment: Option[Environment] = None,
+      @description(BuildDoc) build: Option[String] = None,
   )
   object TestArgs { given Schema[TestArgs] = DeriveSchema.gen[TestArgs] }
 
@@ -68,11 +109,26 @@ object BuildTools:
       mainClass: Option[String] = None,
       @description("Program arguments, passed verbatim (each element is one argument).")
       args: Option[List[String]] = None,
+      @description(LogFilterDoc) logFilter: Option[String] = None,
+      @description(EnvironmentDoc) environment: Option[Environment] = None,
+      @description(BuildDoc) build: Option[String] = None,
   )
   object RunArgs { given Schema[RunArgs] = DeriveSchema.gen[RunArgs] }
 
-  final case class ProjectArgs(@description(ProjectDoc) project: Option[String] = None)
+  final case class ProjectArgs(@description(ProjectDoc) project: Option[String] = None, @description(BuildDoc) build: Option[String] = None)
   object ProjectArgs { given Schema[ProjectArgs] = DeriveSchema.gen[ProjectArgs] }
+
+  /** A project and the `logFilter` of a command's result. */
+  final case class ProjectCommandArgs(
+      @description(ProjectDoc) project: Option[String] = None,
+      @description(LogFilterDoc) logFilter: Option[String] = None,
+      @description(EnvironmentDoc) environment: Option[Environment] = None,
+      @description(BuildDoc) build: Option[String] = None,
+  )
+  object ProjectCommandArgs { given Schema[ProjectCommandArgs] = DeriveSchema.gen[ProjectCommandArgs] }
+
+  final case class BuildArgs(@description(BuildDoc) build: Option[String] = None)
+  object BuildArgs { given Schema[BuildArgs] = DeriveSchema.gen[BuildArgs] }
 
   enum DependencyConfiguration:
     case compile, runtime, test, provided
@@ -84,6 +140,7 @@ object BuildTools:
       project: Option[String] = None,
       @description("Which classpath's resolved dependencies to report (default `compile`).")
       configuration: Option[DependencyConfiguration] = None,
+      @description(BuildDoc) build: Option[String] = None,
   )
   object DependenciesArgs { given Schema[DependenciesArgs] = DeriveSchema.gen[DependenciesArgs] }
 
@@ -92,7 +149,8 @@ object BuildTools:
         "An sbt key, optionally scoped like on the sbt shell: `scalaVersion`, `Test / fork`, " +
           "`core / Compile / sourceDirectories`, `core / Test / fullClasspath`."
       )
-      key: String
+      key: String,
+      @description(BuildDoc) build: Option[String] = None,
   )
   object ShowArgs { given Schema[ShowArgs] = DeriveSchema.gen[ShowArgs] }
 
@@ -114,8 +172,14 @@ object BuildTools:
       errorCount: Int,
       warningCount: Int,
       @description("Compiler errors and warnings reported while the command ran (at most 500).") problems: List[Problem],
-      @description("Captured sbt console output (the last 20000 characters).") log: String,
-      logTruncated: Boolean,
+      @description(
+        "The output lines that matter: those matching `logFilter`; by default a short output whole, and a longer " +
+          "one's warnings and errors and last 30 lines (at most the last 20000 characters)."
+      ) log: String,
+      @description("Whether `log` is cut to its last 20000 characters, or sbt's output was.") logTruncated: Boolean,
+      @description("Lines in the whole output.") logLines: Int,
+      @description("The whole output, saved (relative to the build root): read or grep it for more.") logFile: Option[String],
+      @description("What sbta did first for `environment`: set system properties and reloaded, or restarted sbt.") note: Option[String],
       @description("Why the command failed, when `success` is false.") error: Option[String],
       @description("`run` only: the program's stdout and stderr lines (the last 20000 characters).") output: Option[String],
   )
@@ -143,8 +207,14 @@ object BuildTools:
       errorCount: Int,
       warningCount: Int,
       @description("Compiler errors and warnings reported while the command ran (at most 500).") problems: List[Problem],
-      @description("Captured sbt console output (the last 20000 characters).") log: String,
-      logTruncated: Boolean,
+      @description(
+        "The output lines that matter: those matching `logFilter`; by default a short output whole, and a longer " +
+          "one's warnings and errors and last 30 lines (at most the last 20000 characters)."
+      ) log: String,
+      @description("Whether `log` is cut to its last 20000 characters, or sbt's output was.") logTruncated: Boolean,
+      @description("Lines in the whole output.") logLines: Int,
+      @description("The whole output, saved (relative to the build root): read or grep it for more.") logFile: Option[String],
+      @description("What sbta did first for `environment`: set system properties and reloaded, or restarted sbt.") note: Option[String],
       @description("Why the command failed, when `success` is false.") error: Option[String],
       @description("Counts over the test cases that ran (0 total: nothing needed to run, or no tests matched).")
       summary: TestSummary,
@@ -163,8 +233,14 @@ object BuildTools:
       errorCount: Int,
       warningCount: Int,
       @description("Compiler errors and warnings reported while the command ran (at most 500).") problems: List[Problem],
-      @description("Captured sbt console output (the last 20000 characters).") log: String,
-      logTruncated: Boolean,
+      @description(
+        "The output lines that matter: those matching `logFilter`; by default a short output whole, and a longer " +
+          "one's warnings and errors and last 30 lines (at most the last 20000 characters)."
+      ) log: String,
+      @description("Whether `log` is cut to its last 20000 characters, or sbt's output was.") logTruncated: Boolean,
+      @description("Lines in the whole output.") logLines: Int,
+      @description("The whole output, saved (relative to the build root): read or grep it for more.") logFile: Option[String],
+      @description("What sbta did first for `environment`: set system properties and reloaded, or restarted sbt.") note: Option[String],
       @description("Why the command failed, when `success` is false.") error: Option[String],
       @description("Modules published to the local repository (dependency coordinates).") published: List[PublishedModule],
   )
@@ -250,26 +326,25 @@ object BuildTools:
   def all(run: Run, reportEvery: Duration = ReportEvery): List[McpToolHandler] =
     def tool[In: McpInput, Out: Schema](definition: McpTool, run: Run, name: String)(toArgs: In => Map[String, List[String]]) =
       BuildTools.tool[In, Out](definition, run, name, reportEvery)(toArgs)
-    def noArgTool[Out: Schema](definition: McpTool, run: Run, name: String) =
-      BuildTools.noArgTool[Out](definition, run, name, reportEvery)
     List(
       tool[CompileArgs, ActionResult](
         McpTool("compile")
           .description(
             "Compile a project (and what it aggregates) and return the compiler's errors and warnings as data " +
-              "(file, line, column, message), plus status, timing and the captured log. Incremental: only changed " +
+              "(file, line, column, message), plus status, timing, the log's notable lines, and the file with the whole log. Incremental: only changed " +
               "sources are recompiled, so warnings from unchanged files are not reported again. Runs on sbt's command " +
               "loop, after any running command."
           )
           .annotations(readOnly = OptBool.False, destructive = OptBool.False, idempotent = OptBool.True, openWorld = OptBool.False),
         run,
         "compile",
-      )(a => opt("project", a.project) ++ opt("configuration", a.configuration.map(_.toString))),
+      )(a => opt("project", a.project) ++ opt("configuration", a.configuration.map(_.toString)) ++ opt("logFilter", a.logFilter) ++ environmentArgs(a.environment) ++ opt("build", a.build)),
       tool[TestArgs, TestResult](
         McpTool("test")
           .description(
             "Run tests and return the results as data: pass/fail counts, each failed test's suite, name and " +
-              "message, compiler diagnostics if the tests didn't compile, and the captured log. Without arguments " +
+              "message, compiler diagnostics if the tests didn't compile, and the log's notable lines (`logFilter` picks " +
+              "others; the whole log is in `logFile`). Without arguments " +
               "it runs sbt 2's incremental `test` (only failed, new or affected tests); set `full` to run all, or " +
               "`tests` to run specific classes."
           )
@@ -278,7 +353,7 @@ object BuildTools:
         "test",
       )(a =>
         opt("project", a.project) ++ list("tests", a.tests) ++ opt("full", a.full.map(_.toString)) ++
-          list("frameworkArgs", a.frameworkArgs)
+          list("frameworkArgs", a.frameworkArgs) ++ opt("logFilter", a.logFilter) ++ environmentArgs(a.environment) ++ opt("build", a.build)
       ),
       tool[RunArgs, ActionResult](
         McpTool("run")
@@ -291,15 +366,15 @@ object BuildTools:
           .annotations(readOnly = OptBool.False, destructive = OptBool.True, idempotent = OptBool.False, openWorld = OptBool.True),
         run,
         "run",
-      )(a => opt("project", a.project) ++ opt("mainClass", a.mainClass) ++ a.args.map(v => "args" -> v).toMap),
-      tool[ProjectArgs, ActionResult](
+      )(a => opt("project", a.project) ++ opt("mainClass", a.mainClass) ++ a.args.map(v => "args" -> v).toMap ++ opt("logFilter", a.logFilter) ++ environmentArgs(a.environment) ++ opt("build", a.build)),
+      tool[ProjectCommandArgs, ActionResult](
         McpTool("clean")
           .description("Delete a project's build outputs (and those of the projects it aggregates), forcing a full recompile next time.")
           .annotations(readOnly = OptBool.False, destructive = OptBool.True, idempotent = OptBool.True, openWorld = OptBool.False),
         run,
         "clean",
-      )(a => opt("project", a.project)),
-      tool[ProjectArgs, PublishLocalResult](
+      )(a => opt("project", a.project) ++ opt("logFilter", a.logFilter) ++ environmentArgs(a.environment) ++ opt("build", a.build)),
+      tool[ProjectCommandArgs, PublishLocalResult](
         McpTool("publish-local")
           .description(
             "Publish a project (and what it aggregates) to the local Ivy repository, so other local builds can " +
@@ -308,8 +383,8 @@ object BuildTools:
           .annotations(readOnly = OptBool.False, destructive = OptBool.True, idempotent = OptBool.True, openWorld = OptBool.False),
         run,
         "publish-local",
-      )(a => opt("project", a.project)),
-      noArgTool[ProjectsResult](
+      )(a => opt("project", a.project) ++ opt("logFilter", a.logFilter) ++ environmentArgs(a.environment) ++ opt("build", a.build)),
+      tool[BuildArgs, ProjectsResult](
         McpTool("projects")
           .description(
             "List the build's projects: id, base directory, name/organization/version, Scala version, which " +
@@ -319,7 +394,8 @@ object BuildTools:
           .annotations(readOnly = OptBool.True, idempotent = OptBool.True, openWorld = OptBool.False),
         run,
         "projects",
-      ),
+      )(a => opt("build", a.build)),
+
       tool[ProjectArgs, TestNamesResult](
         McpTool("test-names")
           .description(
@@ -329,7 +405,7 @@ object BuildTools:
           .annotations(readOnly = OptBool.True, idempotent = OptBool.True, openWorld = OptBool.False),
         run,
         "test-names",
-      )(a => opt("project", a.project)),
+      )(a => opt("project", a.project) ++ opt("build", a.build)),
       tool[ProjectArgs, MainClassesResult](
         McpTool("main-classes")
           .description(
@@ -339,7 +415,7 @@ object BuildTools:
           .annotations(readOnly = OptBool.True, idempotent = OptBool.True, openWorld = OptBool.False),
         run,
         "main-classes",
-      )(a => opt("project", a.project)),
+      )(a => opt("project", a.project) ++ opt("build", a.build)),
       tool[DependenciesArgs, DependenciesResult](
         McpTool("dependencies")
           .description(
@@ -350,7 +426,7 @@ object BuildTools:
           .annotations(readOnly = OptBool.True, idempotent = OptBool.True, openWorld = OptBool.True),
         run,
         "dependencies",
-      )(a => opt("project", a.project) ++ opt("configuration", a.configuration.map(_.toString))),
+      )(a => opt("project", a.project) ++ opt("configuration", a.configuration.map(_.toString)) ++ opt("build", a.build)),
       tool[ShowArgs, ShowResult](
         McpTool("show")
           .description(
@@ -363,7 +439,7 @@ object BuildTools:
           .annotations(readOnly = OptBool.False, destructive = OptBool.True, idempotent = OptBool.False, openWorld = OptBool.True),
         run,
         "show",
-      )(a => Map("key" -> List(a.key))),
+      )(a => Map("key" -> List(a.key)) ++ opt("build", a.build)),
     )
 
   private def opt(name: String, value: Option[String]): Map[String, List[String]] =
@@ -406,9 +482,6 @@ object BuildTools:
     definition.handleWithContext[Any, String, In, Validated[Out]] { (in: In, ctx: McpToolContext) =>
       call[Out](run, name, toArgs(in), ctx, reportEvery)
     }
-
-  private def noArgTool[Out: Schema](definition: McpTool, run: Run, name: String, reportEvery: Duration): McpToolHandler =
-    definition.handleWithContext[Any, String, Validated[Out]]((ctx: McpToolContext) => call[Out](run, name, Map.empty, ctx, reportEvery))
 
   /**
    * A result object decoded into `Out` and re-encoded, so it has exactly the fields of

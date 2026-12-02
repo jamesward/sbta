@@ -23,6 +23,9 @@ private[sbta] object IsolatedSymbolIndex:
   /** A reference: the source path as compiled, and its 1-based line and column. */
   final case class Usage(path: String, line: Int, column: Int)
 
+  /** A definition: the source path as compiled, and its first and last lines (1-based, inclusive). */
+  final case class Definition(path: String, startLine: Int, endLine: Int)
+
   final class Session private[IsolatedSymbolIndex] (
       loader: URLClassLoader,
       bridge: Object,
@@ -31,6 +34,7 @@ private[sbta] object IsolatedSymbolIndex:
       inspectMethod: Method,
       locationMethod: Method,
       usagesMethod: Method,
+      definitionsMethod: Method,
       val readerVersion: String,
       val runtimeScalaVersion: String,
   ) extends AutoCloseable:
@@ -60,6 +64,17 @@ private[sbta] object IsolatedSymbolIndex:
         value.split('\u0000') match {
           case Array(path, line, column) =>
             line.toIntOption.zip(column.toIntOption).map((l, c) => Usage(path, l, c)).toList
+          case _ => Nil
+        }
+      })
+    }
+
+    /** None when the symbol cannot be found. */
+    def definitions(fqn: String): Option[List[Definition]] = synchronized {
+      Option(invoke(definitionsMethod, context, fqn).asInstanceOf[java.util.List[String]]).map(_.asScala.toList.flatMap { value =>
+        value.split('\u0000') match {
+          case Array(path, start, end) =>
+            start.toIntOption.zip(end.toIntOption).map((s, e) => Definition(path, s, e)).toList
           case _ => Nil
         }
       })
@@ -106,6 +121,7 @@ private[sbta] object IsolatedSymbolIndex:
           methods("inspect"),
           methods("location"),
           methods("usages"),
+          methods("definitions"),
           version,
           runtimeVersion,
         )

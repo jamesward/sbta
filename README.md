@@ -95,6 +95,7 @@ that just stops means the server got `SIGKILL` or crashed. sbt's startup output 
 | `compile` | Compile (`configuration`: `compile`/`test`); errors and warnings as `{severity, file, line, column, message}` |
 | `test` | Run tests (`tests` for classes or globs, `full`, `frameworkArgs`); counts and each failure's suite, test and message |
 | `run` | Run a main class with `args`; returns the program's output |
+| `run-background`, `jobs`, `stop-job` | Start a main class (a server) in the background, returning once its output matches `ready`; list the jobs with their output; stop one (all stop when the MCP server exits) |
 | `clean`, `publish-local` | Delete build outputs; publish locally (returns the coordinates) |
 | `projects` | Projects: ids, base directories, versions, Scala version, aggregation, `dependsOn` |
 | `test-names`, `main-classes` | Test classes and main classes per project |
@@ -102,8 +103,16 @@ that just stops means the server got `SIGKILL` or crashed. sbt's startup output 
 | `show` | A setting's value (as JSON when sbt can write it), or a task's result |
 | `sbt-task`, `list-tasks` | Run any sbt command line; list the tasks |
 | `check` | Type-check Scala 3 files without compiling, with the module's own compiler (warm, in sbta), never waiting behind sbt |
-| `glob-search`, `inspect`, `symbol-location`, `get-usages` | Scala 3 symbols from TASTy (3.3–3.10): search (a name or a glob such as `*Version*`; a dependency's package with `inPackage`; `kinds` such as `["class","trait"]`), members as Scala signatures, source location, and references in the build's main and test code (calls, also through an override; types written in the source; patterns; imports inside a class or object; not calls to `inline` methods). A class, trait or object, also one nested in an object, with its companion's members (`Foo$` for the companion alone); a type (such as an opaque type) or member inside an object, e.g. `com.example.Api.Version`; or a package, with its top-level definitions |
+| `glob-search`, `inspect`, `symbol-location`, `get-symbol-source`, `get-usages` | Scala 3 symbols from TASTy (3.3–3.10): search (a name or a glob such as `*Version*`, optionally qualified as `com.example.Api.Version*`; a dependency's package with `inPackage`; `kinds` such as `["class","trait"]`), members as Scala signatures, source location, a definition's source (with its doc comment), and references in the build's main and test code (calls, also through an override; types written in the source; patterns; imports inside a class or object; not calls to `inline` methods). A class, trait or object, also one nested in an object, with its companion's members (`Foo$` for the companion alone); a type (such as an opaque type) or member inside an object, e.g. `com.example.Api.Version`; or a package, with its top-level definitions |
 | `update-sbta` | Update the build's `sbta` and `sbta.bat` to the newest (or a given) release |
+
+The build tools, `sbt-task` and `list-tasks` take `build` to run in another sbt build
+(its directory, e.g. `../my-library`), whose sbt server is started when needed. Their
+results show a short output whole, and a longer one's warnings, errors and last 30
+lines, or the lines matching `logFilter`, a regular expression; the whole output is
+saved under `project/target/sbta/logs/`, and the result names the file. Their
+`environment` gives sbt system properties (set in its JVM, then the build reloads) and
+environment variables (sbt restarts with them), which stay for later calls.
 
 Plus the [javadocs.dev](https://www.javadocs.dev/mcp) tools, proxied. Commands run on
 sbt's command loop one at a time, shared with any other sbt client; cancelling a call

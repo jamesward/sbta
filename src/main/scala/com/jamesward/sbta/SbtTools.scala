@@ -19,22 +19,34 @@ import scala.util.control.NonFatal
  * are JSON objects in the shape of [[com.jamesward.sbta.BuildTools]]'s output
  * schemas, or an error message (never starting with `{`).
  */
-final class SbtTools(server: SbtServer, log: String => Unit):
+final class SbtTools(server: SbtServer, log: String => Unit, jobs: Jobs):
 
   private val MaxLog      = 20_000
   private val MaxProblems = 500
 
   // ---- sbt-task / list-tasks (text) ----
 
-  def sbtTask(commandLine: String): String =
-    server.session { s =>
-      val r    = s.exec(commandLine)
-      val jobs = runClientJobs(r)
-      val status = if r.success && jobs.forall(_.exitCode == 0) then s"[ok] $commandLine" else s"[error] $commandLine: ${r.error.getOrElse("the program failed")}"
-      val body   = (r.output + jobs.map(_.output).mkString).trim
-      val (text, cut) = Text.lastChars(body, MaxLog)
-      s"$status\n(elapsed ${r.elapsedMs} ms)\n" + (if text.isEmpty then "captured output: empty" else (if cut || r.outputTruncated then "…\n" else "") + text)
-    }
+  def sbtTask(commandLine: String, logFilter: Option[String] = None, environment: Map[String, List[String]] = Map.empty): String =
+    LogView.filter(logFilter) match
+      case Left(error) => s"[error] $commandLine: $error"
+      case Right(filter) =>
+        val notes = prepare(environment)
+        server.session { s =>
+          val r       = s.exec(commandLine)
+          val jobs    = runClientJobs(r)
+          val success = r.success && jobs.forall(_.exitCode == 0)
+          val status  = if success then s"[ok] $commandLine" else s"[error] $commandLine: ${r.error.getOrElse("the program failed")}"
+          val body    = (r.output + jobs.map(_.output).mkString).trim
+          val view    = LogView.of(server.runtimeDir, rootBuild, commandLine, body, filter)
+          val shown =
+            if view.text.isEmpty then
+              if body.isEmpty then "captured output: empty"
+              else filter.fold("")(_ => "no lines match `logFilter`")
+            else (if view.truncated || r.outputTruncated then "…\n" else "") + view.text
+          val where = view.file.fold("")(f => s"\n(full output: $f, ${view.lines} lines${if filter.isEmpty then "; `logFilter` selects lines" else ""})")
+          val noted = notes.map(n => s"(note: $n)\n").mkString
+          s"$status\n(elapsed ${r.elapsedMs} ms)\n$noted$shown$where"
+        }
 
   def listTasks(all: Boolean, task: Option[String]): String =
     val command = task.map(_.trim).filter(_.nonEmpty) match
@@ -51,26 +63,60 @@ final class SbtTools(server: SbtServer, log: String => Unit):
   def run(tool: String, args: Map[String, List[String]]): String =
     def arg(name: String): Option[String] = args.get(name).flatMap(_.headOption).map(_.trim).filter(_.nonEmpty)
     try
-      // A project of another build (a `RootProject`/`ProjectRef` dependency) needs its build in the reference.
-      val project = arg("project").map(projectRef)
-      def one(name: String): Option[String] = if name == "project" then project else arg(name)
-      tool match
-        case "compile" =>
-          val config = if one("configuration").contains("test") then "Test / " else ""
-          action(s"${scope(one("project"))}${config}compile")
-        case "test"          => test(one("project"), args.getOrElse("tests", Nil), one("full").contains("true"), args.getOrElse("frameworkArgs", Nil))
-        case "run"           => runMain(one("project"), one("mainClass"), args.getOrElse("args", Nil))
-        case "clean"         => action(s"${scope(one("project"))}clean")
-        case "publish-local" => publishLocal(one("project"))
-        case "projects"      => projects()
-        case "test-names"    => testNames(one("project"))
-        case "main-classes"  => mainClasses(one("project"))
-        case "show"          => show(one("key").getOrElse(""))
-        case "dependencies"  => dependencies(one("project"), one("configuration").getOrElse("compile"))
-        case other           => s"unknown tool $other"
+      LogView.filter(arg("logFilter")) match
+        case Left(error) => s"$tool: $error"
+        case Right(filter) => runTool(tool, args, CallOptions(filter, prepare(args)))
     catch
       case e: InterruptedException => throw e
       case NonFatal(e) => s"$tool: ${Option(e.getMessage).getOrElse(e.toString)}"
+
+  /**
+   * Give sbt the call's environment before its command: environment variables (sbt is
+   * restarted when its own differ: a JVM's are fixed at its start) and system properties
+   * (set in sbt's JVM, then the build is reloaded when any changed, as the build
+   * definition reads them while loading). Both stay for later calls. Returns notes on
+   * what was done.
+   */
+  private def prepare(args: Map[String, List[String]]): List[String] =
+    val (properties, env) = SbtTools.environment(args)
+    val restarted = server.withEnvironment(env)
+    val reloaded =
+      if properties.isEmpty then None
+      else
+        server.session { s =>
+          SbtBridge.setProperties(server, s, properties.view.mapValues(Some(_)).toMap) match
+            case Left(error) => throw IllegalStateException(s"setting system properties in sbt failed: ${error.message}")
+            case Right(Nil)  => None
+            case Right(changed) =>
+              val r = s.exec("reload")
+              val set = changed.sorted.mkString(", ")
+              Some(
+                if r.success then s"set $set in sbt's JVM and reloaded the build (they stay set for later calls)"
+                else s"set $set in sbt's JVM; reloading the build then failed: ${r.error.getOrElse("")}"
+              )
+        }
+    restarted.toList ++ reloaded.toList
+
+  private def runTool(tool: String, args: Map[String, List[String]], options: CallOptions): String =
+    def arg(name: String): Option[String] = args.get(name).flatMap(_.headOption).map(_.trim).filter(_.nonEmpty)
+    given CallOptions = options
+    // A project of another build (a `RootProject`/`ProjectRef` dependency) needs its build in the reference.
+    val project = arg("project").map(projectRef)
+    def one(name: String): Option[String] = if name == "project" then project else arg(name)
+    tool match
+      case "compile" =>
+        val config = if one("configuration").contains("test") then "Test / " else ""
+        action(s"${scope(one("project"))}${config}compile")
+      case "test"          => test(one("project"), args.getOrElse("tests", Nil), one("full").contains("true"), args.getOrElse("frameworkArgs", Nil))
+      case "run"           => runMain(one("project"), one("mainClass"), args.getOrElse("args", Nil))
+      case "clean"         => action(s"${scope(one("project"))}clean")
+      case "publish-local" => publishLocal(one("project"))
+      case "projects"      => projects()
+      case "test-names"    => testNames(one("project"))
+      case "main-classes"  => mainClasses(one("project"))
+      case "show"          => show(one("key").getOrElse(""))
+      case "dependencies"  => dependencies(one("project"), one("configuration").getOrElse("compile"))
+      case other           => s"unknown tool $other"
 
   private def scope(project: Option[String]): String = project.fold("")(p => s"$p / ")
 
@@ -101,12 +147,12 @@ final class SbtTools(server: SbtServer, log: String => Unit):
             Nil
       SbtTools.projectRef(id, ts.map(t => (t.build == rootBuild, t.buildUri, t.project)))
 
-  private def action(command: String): String =
+  private def action(command: String)(using CallOptions): String =
     server.session(s => actionJson(s.exec(command)).toJson)
 
-  private def actionJson(r: ExecResult, extra: (String, Json)*): Json.Obj =
-    val (text, cut) = Text.lastChars(r.output, MaxLog)
-    val problems    = r.diagnostics.take(MaxProblems)
+  private def actionJson(r: ExecResult, extra: (String, Json)*)(using options: CallOptions): Json.Obj =
+    val view     = LogView.of(server.runtimeDir, rootBuild, r.commandLine, r.output, options.logFilter)
+    val problems = r.diagnostics.take(MaxProblems)
     Json.Obj(
       (Seq[(String, Json)](
         "command"      -> Json.Str(r.commandLine),
@@ -115,9 +161,11 @@ final class SbtTools(server: SbtServer, log: String => Unit):
         "errorCount"   -> Json.Num(r.diagnostics.count(_.severity == "error")),
         "warningCount" -> Json.Num(r.diagnostics.count(_.severity == "warning")),
         "problems"     -> Json.Arr(problems.map(problemJson)*),
-        "log"          -> Json.Str(text),
-        "logTruncated" -> Json.Bool(cut || r.outputTruncated),
-      ) ++ r.error.map(e => "error" -> Json.Str(e)) ++ extra)*
+        "log"          -> Json.Str(view.text),
+        "logTruncated" -> Json.Bool(view.truncated || r.outputTruncated),
+        "logLines"     -> Json.Num(view.lines),
+      ) ++ view.file.map(f => "logFile" -> Json.Str(f)) ++ r.error.map(e => "error" -> Json.Str(e)) ++
+        Option.when(options.notes.nonEmpty)("note" -> Json.Str(options.notes.mkString("; "))) ++ extra)*
     )
 
   private def problemJson(d: Diagnostic): Json =
@@ -131,7 +179,7 @@ final class SbtTools(server: SbtServer, log: String => Unit):
 
   // ---- test ----
 
-  private def test(project: Option[String], tests: List[String], full: Boolean, frameworkArgs: List[String]): String =
+  private def test(project: Option[String], tests: List[String], full: Boolean, frameworkArgs: List[String])(using CallOptions): String =
     server.session { s =>
       val p = scope(project)
       val fargs = if frameworkArgs.isEmpty then "" else " -- " + frameworkArgs.map(quote).mkString(" ")
@@ -170,7 +218,7 @@ final class SbtTools(server: SbtServer, log: String => Unit):
 
   final case class JobResult(exitCode: Int, output: String)
 
-  private def runMain(project: Option[String], mainClass: Option[String], args: List[String]): String =
+  private def runMain(project: Option[String], mainClass: Option[String], args: List[String])(using CallOptions): String =
     server.session { s =>
       val p       = scope(project)
       val argText = args.map(quote).mkString(" ")
@@ -226,11 +274,84 @@ final class SbtTools(server: SbtServer, log: String => Unit):
         finally if process.isAlive then process.destroyForcibly()
     }
 
+  // ---- background jobs ----
+
+  /**
+   * How sbt would run a main class of `project` (its `Compile`, or with `test` its `Test`,
+   * configuration): read through the bridge, which compiles it first (`fullClasspath`).
+   * The main class is the given one, or the project's (`run / mainClass`: configured, or
+   * the only one). The working directory is the project's for a forked run (and on sbt 2,
+   * which runs every program in a JVM of its own), the build's otherwise.
+   */
+  def launch(project: Option[String], test: Boolean, mainClass: Option[String], args: List[String]): Either[String, Jobs.Launch] =
+    val p      = project.map(projectRef).fold("")(p => s"$p / ")
+    val config = if test then "Test" else "Compile"
+    val scope  = s"$p$config / "
+    server.session { s =>
+      def eval(key: String): Either[String, Json] = SbtBridge.eval(server, s, key).left.map(e => s"`$key`: ${e.message}")
+      def optional(key: String): Either[String, Option[Json]] = SbtBridge.eval(server, s, key) match
+        case Right(Json.Null)                => Right(None)
+        case Right(value)                    => Right(Some(value))
+        case Left(BridgeError.NoSuchKey(_))  => Right(None)
+        case Left(error)                     => Left(s"`$key`: ${error.message}")
+      def strings(json: Option[Json]) = json.collect { case Json.Arr(xs) => xs.toList.collect { case Json.Str(v) => v } }.getOrElse(Nil)
+      for
+        main <- mainClass.map(Right(_)).getOrElse(optional(s"${scope}run / mainClass").flatMap {
+                  case Some(Json.Str(m)) => Right(m)
+                  case _ => Left(s"${project.getOrElse("the current project")} has several main classes, or none: pass `mainClass` (see `main-classes`)")
+                })
+        classpath <- eval(s"${scope}fullClasspath").map(j => strings(Some(j)))
+        options   <- optional(s"${scope}run / javaOptions").map(strings)
+        env       <- optional(s"${scope}run / envVars").map(_.flatMap(_.asObject).toList.flatMap(_.fields.collect { case (k, Json.Str(v)) => k -> v }).toMap)
+        fork      <- optional(s"${scope}run / fork").map(_.contains(Json.Bool(true)))
+        base      <- optional(s"${scope}run / baseDirectory").map(_.collect { case Json.Str(d) => Path.of(d) })
+        javaHome  <- optional(s"${scope}run / javaHome").map(_.collect { case Json.Str(d) => Path.of(d) })
+      yield
+        val home = javaHome.getOrElse(Path.of(System.getProperty("java.home")))
+        Jobs.Launch(
+          build = rootBuild,
+          project = project.getOrElse(""),
+          mainClass = main,
+          java = home.resolve("bin").resolve(if SbtServer.windows then "java.exe" else "java").toString,
+          javaOptions = options,
+          classpath = classpath,
+          args = args,
+          env = env,
+          workingDirectory = if fork || sbt2 then base.getOrElse(rootBuild) else rootBuild,
+          logDir = server.runtimeDir.resolve("jobs"),
+        )
+    }
+
+  /** `run-background`: start the program, and say how it went (see [[Jobs.start]]). */
+  def runBackground(
+      project: Option[String],
+      test: Boolean,
+      mainClass: Option[String],
+      args: List[String],
+      ready: Option[String],
+      waitSeconds: Option[Int],
+  ): String =
+    LogView.filter(ready) match
+      case Left(error) => s"run-background: ${error.replace("`logFilter`", "`ready`")}"
+      case Right(pattern) =>
+        launch(project, test, mainClass, args) match
+          case Left(error) => s"run-background: $error"
+          case Right(l) =>
+            val waitMillis = waitSeconds.map(_.max(0).toLong * 1000).getOrElse(if pattern.isDefined then 120_000L else 5_000L)
+            val (job, matched) = jobs.start(l, pattern, waitMillis)
+            val elapsed = (System.currentTimeMillis() - job.startedAt) / 1000.0
+            val state = job.exitCode match
+              case Some(code)          => s"it exited with $code"
+              case None if matched     => f"ready after $elapsed%.1f s (its output matched `ready`)"
+              case None if pattern.isDefined => f"running, but its output didn't match `ready` within $elapsed%.0f s"
+              case None                => f"running after $elapsed%.1f s"
+            s"${job.id}: ${l.mainClass} (pid ${job.process.pid}), $state\n" + Jobs.describe(job, rootBuild)
+
   // ---- publish-local ----
 
   private val Published = """published\s+\S+\s+to\s+(\S+)""".r
 
-  private def publishLocal(project: Option[String]): String =
+  private def publishLocal(project: Option[String])(using CallOptions): String =
     server.session { s =>
       val r = s.exec(s"${scope(project)}publishLocal")
       // e.g. `published app_3 to /home/u/.ivy2/local/org/app_3/0.1.0/jars/app_3.jar`: org/module/version
@@ -562,7 +683,27 @@ final class SbtTools(server: SbtServer, log: String => Unit):
     if arg.nonEmpty && !arg.exists(c => c.isWhitespace || c == '"') then arg
     else "\"" + arg.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
+/**
+ * The call being answered: which log lines its result shows (`logFilter`, see
+ * [[LogView]]), and notes on what was done before its command (see `SbtTools.prepare`).
+ */
+final case class CallOptions(logFilter: Option[java.util.regex.Pattern], notes: List[String] = Nil)
+
 object SbtTools:
+
+  /**
+   * A call's `environment`, as [[BuildTools]] passes it: `systemProperties` and `env` as
+   * `key=value` entries, `unsetEnv` as keys. The system properties, and the environment
+   * variables to set (a value) or unset (None).
+   */
+  def environment(args: Map[String, List[String]]): (Map[String, String], Map[String, Option[String]]) =
+    def pairs(name: String) = args.getOrElse(name, Nil).flatMap { entry =>
+      entry.split("=", 2) match
+        case Array(k, v) if k.trim.nonEmpty => Some(k.trim -> v)
+        case _                              => None
+    }.toMap
+    val unset = args.getOrElse("unsetEnv", Nil).map(_.trim).filter(_.nonEmpty).map(_ -> Option.empty[String]).toMap
+    (pairs("systemProperties"), unset ++ pairs("env").view.mapValues(Some(_)).toMap)
 
   /**
    * [[SbtTools.projectRef]] over `(inRootBuild, buildUri, id)` of the build's targets: the

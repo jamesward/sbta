@@ -40,13 +40,36 @@ object McpMain:
 
   final case class SbtTaskArgs(
       @description("An sbt command line, as typed at the sbt shell: `reload`, `scalafmtAll`, `clean; compile`, `core / Test / console`…")
-      command: String
+      command: String,
+      @description(BuildTools.LogFilterDoc) logFilter: Option[String] = None,
+      @description(BuildTools.EnvironmentDoc) environment: Option[BuildTools.Environment] = None,
+      @description(BuildTools.BuildDoc) build: Option[String] = None,
   )
   object SbtTaskArgs { given Schema[SbtTaskArgs] = DeriveSchema.gen[SbtTaskArgs] }
+
+  final case class RunBackgroundArgs(
+      @description("Project id (see the `projects` tool). Default: the session's current project.") project: Option[String] = None,
+      @description("`compile` (the default) or `test`: run a main class of the test sources (e.g. a dev server on the test classpath).")
+      configuration: Option[BuildTools.CompileConfiguration] = None,
+      @description("Fully-qualified main class. Default: the project's main class; see `main-classes`.") mainClass: Option[String] = None,
+      @description("Program arguments, passed verbatim (each element is one argument).") args: Option[List[String]] = None,
+      @description(
+        "A regular expression the program's output matches once it's ready (e.g. `Started|listening on`): the call " +
+          "returns then. Without it the call returns after `waitSeconds` (default 5)."
+      )
+      ready: Option[String] = None,
+      @description("How long to wait for `ready` (default 120 s), or without it before returning (default 5 s).") waitSeconds: Option[Int] = None,
+      @description(BuildTools.BuildDoc) build: Option[String] = None,
+  )
+  object RunBackgroundArgs { given Schema[RunBackgroundArgs] = DeriveSchema.gen[RunBackgroundArgs] }
+
+  final case class JobArgs(@description("The job's id, as `run-background` and `jobs` give it (e.g. `job-1`).") id: String)
+  object JobArgs { given Schema[JobArgs] = DeriveSchema.gen[JobArgs] }
 
   final case class ListTasksArgs(
       @description("Include tasks without a description.") all: Option[Boolean] = None,
       @description("Return detailed help (`help <task>`) for one task instead of the list.") task: Option[String] = None,
+      @description(BuildTools.BuildDoc) build: Option[String] = None,
   )
   object ListTasksArgs { given Schema[ListTasksArgs] = DeriveSchema.gen[ListTasksArgs] }
 
@@ -109,7 +132,8 @@ object McpMain:
     val exit = McpExit(log)
     exit.install()
     val server = SbtServer(base, start, log)
-    val tools  = SbtTools(server, log)
+    val jobs   = Jobs(log)
+    val tools  = SbtTools(server, log, jobs)
     val code   = CodeTools(server, log, docsTools = docsUrl.isDefined)
     val skills = BuildSkills(server, log)
 
@@ -136,9 +160,11 @@ object McpMain:
         .withExtensions(extensions)
         .resourceSource(skills.resources)
       // The tools that run sbt commands, which can take minutes: a slow call becomes an MCP task.
-      val sbtCommands = (List(sbtTaskTool(tools), listTasksTool(tools)) ++ BuildTools.all(tools.run)).map(BuildTools.asTask(_))
+      val builds      = Builds(base, tools, jobs, log)
+      val sbtCommands =
+        (List(sbtTaskTool(builds), listTasksTool(builds), runBackgroundTool(builds)) ++ BuildTools.all(builds.run)).map(BuildTools.asTask(_))
       val handlers =
-        sbtCommands ++ List(globSearchTool(code), inspectTool(code), locationTool(code), usagesTool(code), checkTool(code), updateTool(updates))
+        sbtCommands ++ List(jobsTool(jobs, base), stopJobTool(jobs, base), globSearchTool(code), inspectTool(code), locationTool(code), usagesTool(code), sourceTool(code), checkTool(code), updateTool(updates))
       val withBuildTools = handlers.map(updates.withNote).foldLeft(core)(_.tool(_))
       docsUrl match
         case Some(url) => withBuildTools.toolSource(updates.withNote(ProxyToolSource(url, log)))
@@ -160,9 +186,10 @@ object McpMain:
 
   private val Instructions =
     "Tools for driving this Scala/sbt build through its sbt server. Structured build tools return data: " +
-      "`compile`, `test`, `run`, `clean`, `publish-local`, `projects`, `test-names`, `main-classes`, " +
+      "`compile`, `test`, `run` (`run-background` for servers, with `jobs` and `stop-job`), `clean`, `publish-local`, " +
+      "`projects`, `test-names`, `main-classes`, " +
       "`dependencies` and `show`. `sbt-task` runs any other sbt command, and `list-tasks` lists the tasks. " +
-      "Search/inspect Scala 3 symbols read from TASTy (`glob-search`, `inspect`, `symbol-location`, `get-usages`), and `check` " +
+      "Search/inspect Scala 3 symbols read from TASTy (`glob-search`, `inspect`, `symbol-location`, `get-usages`, `get-symbol-source`), and `check` " +
       "Scala 3 sources quickly without compiling. Commands run on sbt's command loop " +
       "one at a time (shared with any other sbt client); cancelling a call cancels its command. " +
       "For a client that supports MCP tasks, an sbt command still running after 10 s continues as a task, " +
@@ -256,10 +283,13 @@ object McpMain:
 
   final case class GlobSearchArgs(
       // Other search tools call this `pattern`, and agents do too: accept that as well.
-      @description("What to search for: an unqualified name or glob (`*Service`, `Foo*`); `*` (or empty) with `inPackage` lists the package.")
+      @description(
+        "What to search for: a name or glob (`*Service`, `Foo*`), optionally qualified by its package, class or object " +
+          "(`com.example.Api.Version*`); `*` (or empty) with `inPackage` lists the package."
+      )
       @fieldNameAliases("pattern")
       query: String,
-      @description("Restrict to a package, e.g. `com.example` (recommended).") inPackage: Option[String] = None,
+      @description("Restrict to a package, e.g. `com.example` (recommended), or to a class's or object's members.") inPackage: Option[String] = None,
       @description("Only symbols of these kinds. Default: every kind but `package` (packages are found only when asked for).")
       kinds: Option[List[SymbolKind]] = None,
   )
@@ -323,6 +353,20 @@ object McpMain:
         ZIO.attemptBlockingInterrupt(code.usages(args.symbol))
       }
 
+  private def sourceTool(code: CodeTools): McpToolHandler =
+    McpTool("get-symbol-source")
+      .description(
+        "Return the source of a Scala 3 symbol's definition in this build, with its doc comment and annotations, " +
+          "read from the positions in its TASTy: `path:startLine-endLine`, then the lines. Name it as for `inspect`: " +
+          "a class, trait or object with its companion (`Foo$` for the companion alone), a type, or a member with all " +
+          "its overloads (`com.example.Service.run`). Use it instead of searching files for `def run` and reading " +
+          "around it. For a dependency's symbol it gives the file and lines as compiled, for the javadocs.dev tools."
+      )
+      .annotations(readOnly = OptBool.True)
+      .handle[Any, Throwable, SymbolArgs, String] { (args: SymbolArgs) =>
+        ZIO.attemptBlockingInterrupt(code.symbolSource(args.symbol))
+      }
+
   private def locationTool(code: CodeTools): McpToolHandler =
     McpTool("symbol-location")
       .description(
@@ -351,21 +395,76 @@ object McpMain:
         ZIO.attemptBlockingInterrupt(code.check(args.files, args.content, args.scope))
       }
 
-  private def sbtTaskTool(tools: SbtTools): McpToolHandler =
+  /** `f` on the tools of the build `build` names; a build that can't be driven fails the call (inside [[Activity.reporting]]). */
+  private def inBuild(builds: Builds, build: Option[String])(f: SbtTools => String): String =
+    builds.tools(build).fold(error => throw IllegalArgumentException(error), f)
+
+  private def sbtTaskTool(builds: Builds): McpToolHandler =
     McpTool("sbt-task")
       .description(
         "Run any sbt command line in this build and return its status (`[ok] <cmd>` or `[error] <cmd>: …`), the " +
-          "elapsed time and the captured console output (compiler errors and warnings, test output and failures). " +
+          "elapsed time, the output (a long one's warnings, errors and last 30 lines; `logFilter` picks lines, e.g. " +
+          "`tests passed|✗`), and the file holding the whole output. " +
           "It runs on sbt's command loop like a command typed at the sbt shell, after any command already running. " +
           "Prefer the structured tools (`compile`, `test`, `run`, …) where one fits. Use this for anything else, " +
           "e.g. `reload`, `set …`, `scalafmtAll`, or chains like `clean; compile`."
       )
       .annotations(destructive = OptBool.True, openWorld = OptBool.True)
       .handleWithContext[Any, Throwable, SbtTaskArgs, String] { (args: SbtTaskArgs, ctx: McpToolContext) =>
-        Activity.reporting(ctx, BuildTools.ReportEvery)(tools.sbtTask(args.command))
+        Activity.reporting(ctx, BuildTools.ReportEvery)(inBuild(builds, args.build)(_.sbtTask(args.command, args.logFilter, BuildTools.environmentArgs(args.environment))))
       }
 
-  private def listTasksTool(tools: SbtTools): McpToolHandler =
+  private def runBackgroundTool(builds: Builds): McpToolHandler =
+    McpTool("run-background")
+      .description(
+        "Start a project's main class in the background (a server, say) and return once its output matches `ready`, " +
+          "with its job id, pid and last output lines; it keeps running while you work, without blocking sbt. Compiles " +
+          "first. Runs as sbt would (the configuration's classpath, `run / javaOptions`, `run / envVars`, working " +
+          "directory). `jobs` lists the jobs with their output, `stop-job` stops one, and all stop when the MCP server " +
+          "exits. Use it instead of starting sbt in the background from a shell."
+      )
+      .annotations(readOnly = OptBool.False, destructive = OptBool.True, idempotent = OptBool.False, openWorld = OptBool.True)
+      .handleWithContext[Any, Throwable, RunBackgroundArgs, String] { (args: RunBackgroundArgs, ctx: McpToolContext) =>
+        Activity.reporting(ctx, BuildTools.ReportEvery)(inBuild(builds, args.build)(_.runBackground(
+          args.project,
+          args.configuration.contains(BuildTools.CompileConfiguration.test),
+          args.mainClass,
+          args.args.getOrElse(Nil),
+          args.ready,
+          args.waitSeconds,
+        )))
+      }
+
+  private def jobsTool(jobs: Jobs, base: Path): McpToolHandler =
+    McpTool("jobs")
+      .description("List the programs `run-background` started: id, main class, pid, running or exit code, and each one's last output lines.")
+      .annotations(readOnly = OptBool.True)
+      .handle[Any, Throwable, String] {
+        ZIO.succeed(jobs.all match
+          case Nil => "no background jobs (`run-background` starts one)"
+          case all =>
+            all.map { job =>
+              val state = job.exitCode.fold(s"running ${Activity.format(Duration.fromMillis(java.lang.System.currentTimeMillis() - job.startedAt))}")(c => s"exited with $c")
+              s"${job.id}: ${job.launch.mainClass} (pid ${job.process.pid}), $state\n" + Jobs.describe(job, base.toAbsolutePath.normalize, lines = 10)
+            }.mkString("\n\n")
+        )
+      }
+
+  private def stopJobTool(jobs: Jobs, base: Path): McpToolHandler =
+    McpTool("stop-job")
+      .description("Stop a program `run-background` started (and the processes it started), and return its last output lines.")
+      .annotations(readOnly = OptBool.False, destructive = OptBool.True, idempotent = OptBool.True)
+      .handle[Any, Throwable, JobArgs, String] { (args: JobArgs) =>
+        jobs.get(args.id) match
+          case None => ZIO.fail(IllegalArgumentException(s"no job ${args.id} (see `jobs`)"))
+          case Some(job) =>
+            ZIO.attemptBlockingInterrupt {
+              jobs.stop(job)
+              s"stopped ${job.id} (${job.launch.mainClass})\n" + Jobs.describe(job, base.toAbsolutePath.normalize)
+            }
+      }
+
+  private def listTasksTool(builds: Builds): McpToolHandler =
     McpTool("list-tasks")
       .description(
         "List the build's tasks with their descriptions (sbt's `tasks`; `all` for every task, `tasks -V`), or with " +
@@ -373,7 +472,7 @@ object McpMain:
       )
       .annotations(readOnly = OptBool.True)
       .handleWithContext[Any, Throwable, ListTasksArgs, String] { (args: ListTasksArgs, ctx: McpToolContext) =>
-        Activity.reporting(ctx, BuildTools.ReportEvery)(tools.listTasks(args.all.contains(true), args.task))
+        Activity.reporting(ctx, BuildTools.ReportEvery)(inBuild(builds, args.build)(_.listTasks(args.all.contains(true), args.task)))
       }
 
   /**
