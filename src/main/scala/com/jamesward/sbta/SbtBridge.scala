@@ -27,31 +27,49 @@ enum BridgeError(val message: String) derives CanEqual:
 object SbtBridge:
 
   val Eval         = "sbtaEval"
+  val Properties   = "sbtaProperties"
   val ResultMethod = "sbta/result"
   private val Bridge = "sbt.sbtabridge.SbtaBridge"
 
   /** The value of `key` (a setting, or a task's result, which runs it), as sbt's shell would resolve the key. */
   def eval(server: SbtServer, session: Session, key: String): Either[BridgeError, Json] =
-    attempt(session, key) match
+    command(server, session, Eval, key)
+
+  /**
+   * Set (a value) or clear (None) system properties in sbt's JVM, which the build
+   * definition and the tests and programs sbt doesn't fork read. Returns the keys
+   * whose value changed.
+   */
+  def setProperties(server: SbtServer, session: Session, properties: Map[String, Option[String]]): Either[BridgeError, List[String]] =
+    def part(s: String) = java.util.Base64.getEncoder.withoutPadding.encodeToString(s.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+    val entries = properties.toList.sortBy(_._1).map((k, v) => part(k) + v.fold("")(value => ":" + part(value)))
+    command(server, session, Properties, entries.mkString(" ")).map {
+      case Json.Arr(keys) => keys.toList.collect { case Json.Str(k) => k }
+      case _              => Nil
+    }
+
+  /** `<name> <id> <args>` through the bridge, loading it first into a server without the command. */
+  private def command(server: SbtServer, session: Session, name: String, args: String): Either[BridgeError, Json] =
+    attempt(session, name, args) match
       case Attempt.Done(result) => result
       case Attempt.NotInstalled =>
-        server.log(s"this sbt server has no `$Eval` yet (it's new or restarted): loading sbta's bridge")
+        server.log(s"this sbt server has no `$name` yet (it's new or restarted, or has an older bridge): loading sbta's bridge")
         install(server, session).flatMap { _ =>
-          attempt(session, key) match
+          attempt(session, name, args) match
             case Attempt.Done(result) => result
-            case Attempt.NotInstalled => Left(BridgeError.Unavailable(s"sbt still has no `$Eval` after applying sbta's bridge"))
+            case Attempt.NotInstalled => Left(BridgeError.Unavailable(s"sbt still has no `$name` after applying sbta's bridge"))
         }
 
   private enum Attempt:
     case NotInstalled
     case Done(result: Either[BridgeError, Json])
 
-  private def attempt(session: Session, key: String): Attempt =
+  private def attempt(session: Session, name: String, args: String): Attempt =
     val id = java.util.UUID.randomUUID().toString
-    val r  = session.exec(s"$Eval $id $key")
+    val r  = session.exec(s"$name $id $args".trim)
     session.takeBridgeResult(id) match
       case Some(text) => Attempt.Done(reply(text))
-      case None if r.output.contains(s"Not a valid command: $Eval") => Attempt.NotInstalled
+      case None if r.output.contains(s"Not a valid command: $name") => Attempt.NotInstalled
       case None =>
         Attempt.Done(Left(BridgeError.Unavailable(
           s"`${r.commandLine}` gave no result${r.error.fold("")(e => s": $e")}\n${Text.lastChars(r.output, 2000)._1}"

@@ -37,10 +37,35 @@ object BuildTools:
       "`../zio-http-mcp`, a library changed alongside this build). Its sbt server is started if it isn't running, " +
       "and left running. Default: this build."
 
+  private[sbta] final val EnvironmentDoc =
+    "What sbt runs this with, for a build that reads system properties (e.g. `-Dlocal` to use sibling " +
+      "checkouts) or environment variables. They stay in effect for later calls until changed."
+
+  /** A call's `environment` (see [[SbtTools.environment]] for how it reaches the tools). */
+  final case class Environment(
+      @description(
+        "System properties, set in sbt's JVM: the build definition (reloaded when they change, no restart) and " +
+          "tests and programs sbt doesn't fork see them; a forked JVM gets `javaOptions` instead."
+      )
+      systemProperties: Option[Map[String, String]] = None,
+      @description("Environment variables. sbt is restarted with them when its own differ (a JVM's environment is fixed when it starts).")
+      env: Option[Map[String, String]] = None,
+      @description("Environment variables to unset (e.g. a credential sbt shouldn't see); restarts sbt when it has them.")
+      unsetEnv: Option[List[String]] = None,
+  )
+  object Environment { given Schema[Environment] = DeriveSchema.gen[Environment] }
+
+  private[sbta] def environmentArgs(environment: Option[Environment]): Map[String, List[String]] =
+    environment.fold(Map.empty) { e =>
+      def entries(m: Option[Map[String, String]]) = m.getOrElse(Map.empty).toList.sortBy(_._1).map((k, v) => s"$k=$v")
+      Map("systemProperties" -> entries(e.systemProperties), "env" -> entries(e.env), "unsetEnv" -> e.unsetEnv.getOrElse(Nil))
+        .filter(_._2.nonEmpty)
+    }
+
   private[sbta] final val LogFilterDoc =
     "A regular expression (Java syntax): the result's `log` shows the output lines containing a match, e.g. " +
-      "`tests passed|\\[error\\]|Exception`. Default: the warnings and errors, and when the command failed its " +
-      "last 30 lines too. The whole output is saved to `logFile` either way."
+      "`tests passed|\\[error\\]|Exception`. Default: an output of up to 60 lines whole; a longer one's warnings " +
+      "and errors and its last 30 lines. The whole output is saved to `logFile` either way."
 
   enum CompileConfiguration:
     case compile, test
@@ -52,6 +77,7 @@ object BuildTools:
       @description("`compile` (main sources, the default) or `test` (test sources, and the main sources they depend on).")
       configuration: Option[CompileConfiguration] = None,
       @description(LogFilterDoc) logFilter: Option[String] = None,
+      @description(EnvironmentDoc) environment: Option[Environment] = None,
       @description(BuildDoc) build: Option[String] = None,
   )
   object CompileArgs { given Schema[CompileArgs] = DeriveSchema.gen[CompileArgs] }
@@ -71,6 +97,7 @@ object BuildTools:
       @description("Arguments passed to the test framework (what follows `--` in `testOnly`), e.g. a ScalaTest `-z` filter.")
       frameworkArgs: Option[List[String]] = None,
       @description(LogFilterDoc) logFilter: Option[String] = None,
+      @description(EnvironmentDoc) environment: Option[Environment] = None,
       @description(BuildDoc) build: Option[String] = None,
   )
   object TestArgs { given Schema[TestArgs] = DeriveSchema.gen[TestArgs] }
@@ -83,6 +110,7 @@ object BuildTools:
       @description("Program arguments, passed verbatim (each element is one argument).")
       args: Option[List[String]] = None,
       @description(LogFilterDoc) logFilter: Option[String] = None,
+      @description(EnvironmentDoc) environment: Option[Environment] = None,
       @description(BuildDoc) build: Option[String] = None,
   )
   object RunArgs { given Schema[RunArgs] = DeriveSchema.gen[RunArgs] }
@@ -94,6 +122,7 @@ object BuildTools:
   final case class ProjectCommandArgs(
       @description(ProjectDoc) project: Option[String] = None,
       @description(LogFilterDoc) logFilter: Option[String] = None,
+      @description(EnvironmentDoc) environment: Option[Environment] = None,
       @description(BuildDoc) build: Option[String] = None,
   )
   object ProjectCommandArgs { given Schema[ProjectCommandArgs] = DeriveSchema.gen[ProjectCommandArgs] }
@@ -144,12 +173,13 @@ object BuildTools:
       warningCount: Int,
       @description("Compiler errors and warnings reported while the command ran (at most 500).") problems: List[Problem],
       @description(
-        "The output lines that matter: those matching `logFilter`; by default the warnings and errors, and the last " +
-          "30 lines when the command failed (at most the last 20000 characters)."
+        "The output lines that matter: those matching `logFilter`; by default a short output whole, and a longer " +
+          "one's warnings and errors and last 30 lines (at most the last 20000 characters)."
       ) log: String,
       @description("Whether `log` is cut to its last 20000 characters, or sbt's output was.") logTruncated: Boolean,
       @description("Lines in the whole output.") logLines: Int,
       @description("The whole output, saved (relative to the build root): read or grep it for more.") logFile: Option[String],
+      @description("What sbta did first for `environment`: set system properties and reloaded, or restarted sbt.") note: Option[String],
       @description("Why the command failed, when `success` is false.") error: Option[String],
       @description("`run` only: the program's stdout and stderr lines (the last 20000 characters).") output: Option[String],
   )
@@ -178,12 +208,13 @@ object BuildTools:
       warningCount: Int,
       @description("Compiler errors and warnings reported while the command ran (at most 500).") problems: List[Problem],
       @description(
-        "The output lines that matter: those matching `logFilter`; by default the warnings and errors, and the last " +
-          "30 lines when the command failed (at most the last 20000 characters)."
+        "The output lines that matter: those matching `logFilter`; by default a short output whole, and a longer " +
+          "one's warnings and errors and last 30 lines (at most the last 20000 characters)."
       ) log: String,
       @description("Whether `log` is cut to its last 20000 characters, or sbt's output was.") logTruncated: Boolean,
       @description("Lines in the whole output.") logLines: Int,
       @description("The whole output, saved (relative to the build root): read or grep it for more.") logFile: Option[String],
+      @description("What sbta did first for `environment`: set system properties and reloaded, or restarted sbt.") note: Option[String],
       @description("Why the command failed, when `success` is false.") error: Option[String],
       @description("Counts over the test cases that ran (0 total: nothing needed to run, or no tests matched).")
       summary: TestSummary,
@@ -203,12 +234,13 @@ object BuildTools:
       warningCount: Int,
       @description("Compiler errors and warnings reported while the command ran (at most 500).") problems: List[Problem],
       @description(
-        "The output lines that matter: those matching `logFilter`; by default the warnings and errors, and the last " +
-          "30 lines when the command failed (at most the last 20000 characters)."
+        "The output lines that matter: those matching `logFilter`; by default a short output whole, and a longer " +
+          "one's warnings and errors and last 30 lines (at most the last 20000 characters)."
       ) log: String,
       @description("Whether `log` is cut to its last 20000 characters, or sbt's output was.") logTruncated: Boolean,
       @description("Lines in the whole output.") logLines: Int,
       @description("The whole output, saved (relative to the build root): read or grep it for more.") logFile: Option[String],
+      @description("What sbta did first for `environment`: set system properties and reloaded, or restarted sbt.") note: Option[String],
       @description("Why the command failed, when `success` is false.") error: Option[String],
       @description("Modules published to the local repository (dependency coordinates).") published: List[PublishedModule],
   )
@@ -299,14 +331,14 @@ object BuildTools:
         McpTool("compile")
           .description(
             "Compile a project (and what it aggregates) and return the compiler's errors and warnings as data " +
-              "(file, line, column, message), plus status, timing, the log's warnings and errors, and the file with the whole log. Incremental: only changed " +
+              "(file, line, column, message), plus status, timing, the log's notable lines, and the file with the whole log. Incremental: only changed " +
               "sources are recompiled, so warnings from unchanged files are not reported again. Runs on sbt's command " +
               "loop, after any running command."
           )
           .annotations(readOnly = OptBool.False, destructive = OptBool.False, idempotent = OptBool.True, openWorld = OptBool.False),
         run,
         "compile",
-      )(a => opt("project", a.project) ++ opt("configuration", a.configuration.map(_.toString)) ++ opt("logFilter", a.logFilter) ++ opt("build", a.build)),
+      )(a => opt("project", a.project) ++ opt("configuration", a.configuration.map(_.toString)) ++ opt("logFilter", a.logFilter) ++ environmentArgs(a.environment) ++ opt("build", a.build)),
       tool[TestArgs, TestResult](
         McpTool("test")
           .description(
@@ -321,7 +353,7 @@ object BuildTools:
         "test",
       )(a =>
         opt("project", a.project) ++ list("tests", a.tests) ++ opt("full", a.full.map(_.toString)) ++
-          list("frameworkArgs", a.frameworkArgs) ++ opt("logFilter", a.logFilter) ++ opt("build", a.build)
+          list("frameworkArgs", a.frameworkArgs) ++ opt("logFilter", a.logFilter) ++ environmentArgs(a.environment) ++ opt("build", a.build)
       ),
       tool[RunArgs, ActionResult](
         McpTool("run")
@@ -334,14 +366,14 @@ object BuildTools:
           .annotations(readOnly = OptBool.False, destructive = OptBool.True, idempotent = OptBool.False, openWorld = OptBool.True),
         run,
         "run",
-      )(a => opt("project", a.project) ++ opt("mainClass", a.mainClass) ++ a.args.map(v => "args" -> v).toMap ++ opt("logFilter", a.logFilter) ++ opt("build", a.build)),
+      )(a => opt("project", a.project) ++ opt("mainClass", a.mainClass) ++ a.args.map(v => "args" -> v).toMap ++ opt("logFilter", a.logFilter) ++ environmentArgs(a.environment) ++ opt("build", a.build)),
       tool[ProjectCommandArgs, ActionResult](
         McpTool("clean")
           .description("Delete a project's build outputs (and those of the projects it aggregates), forcing a full recompile next time.")
           .annotations(readOnly = OptBool.False, destructive = OptBool.True, idempotent = OptBool.True, openWorld = OptBool.False),
         run,
         "clean",
-      )(a => opt("project", a.project) ++ opt("logFilter", a.logFilter) ++ opt("build", a.build)),
+      )(a => opt("project", a.project) ++ opt("logFilter", a.logFilter) ++ environmentArgs(a.environment) ++ opt("build", a.build)),
       tool[ProjectCommandArgs, PublishLocalResult](
         McpTool("publish-local")
           .description(
@@ -351,7 +383,7 @@ object BuildTools:
           .annotations(readOnly = OptBool.False, destructive = OptBool.True, idempotent = OptBool.True, openWorld = OptBool.False),
         run,
         "publish-local",
-      )(a => opt("project", a.project) ++ opt("logFilter", a.logFilter) ++ opt("build", a.build)),
+      )(a => opt("project", a.project) ++ opt("logFilter", a.logFilter) ++ environmentArgs(a.environment) ++ opt("build", a.build)),
       tool[BuildArgs, ProjectsResult](
         McpTool("projects")
           .description(

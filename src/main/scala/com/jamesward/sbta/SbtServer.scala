@@ -37,6 +37,45 @@ final class SbtServer(val base: Path, start: StartMode, val log: String => Unit)
       Some(s"${attrs.lastModifiedTime.toMillis}/${attrs.fileKey}")
     catch case NonFatal(_) => None
 
+  /** Environment changes sbta starts sbt with: a value, or None to unset the variable. */
+  @volatile private var envOverrides: Map[String, Option[String]] = Map.empty
+
+  /** The running server (by its `active.json` stamp) and the overrides this sbta started it with. */
+  @volatile private var startedWith: Option[(String, Map[String, Option[String]])] = None
+
+  /**
+   * Make sbt's environment have `wanted` (a value, or None for unset). A JVM's
+   * environment is fixed when it starts, so a running server without them is restarted
+   * with them; they stay for later starts too. Returns a note when sbt was restarted.
+   * Without knowing how a running server was started (sbta didn't start it), its
+   * environment is taken to be this process's.
+   */
+  def withEnvironment(wanted: Map[String, Option[String]]): Option[String] = synchronized {
+    if wanted.isEmpty then None
+    else
+      val known   = startedWith.filter((stamp, _) => activeStamp().contains(stamp)).map(_._2)
+      def current(key: String): Option[String] = known.flatMap(_.get(key)).getOrElse(Option(System.getenv(key)))
+      val missing = wanted.filterNot((key, value) => current(key) == value)
+      envOverrides = known.getOrElse(envOverrides) ++ wanted
+      if missing.isEmpty || socket().isEmpty then None
+      else
+        val what = missing.toList.sortBy(_._1).map((k, v) => v.fold(s"$k unset")(_ => s"$k set")).mkString(", ")
+        log(s"restarting sbt for its environment ($what)")
+        restart()
+        Some(s"restarted sbt with $what: a JVM's environment is set when it starts (sbt keeps it for later calls)")
+  }
+
+  /** Stop the running server (`shutdown`) and start it again. */
+  private def restart(): Unit =
+    try session(_.exec("shutdown"))
+    catch
+      case e: InterruptedException => throw e
+      case NonFatal(_)             => () // sbt closes the channel as it stops
+    val deadline = System.nanoTime() + 60_000_000_000L
+    while socket().isDefined && System.nanoTime() < deadline do Thread.sleep(250)
+    if socket().isDefined then throw IOException(s"sbt didn't stop within 60 s, to restart with a new environment")
+    ensureRunning()
+
   /** The last failed start: when, the build files then, and why. Retried after 30 s, or once the build files change. */
   @volatile private var lastFailure: Option[(Long, Vector[String], String)] = None
 
@@ -206,6 +245,7 @@ final class SbtServer(val base: Path, start: StartMode, val log: String => Unit)
     found match
       case Some(path) =>
         lastFailure = None
+        startedWith = activeStamp().map(_ -> envOverrides)
         log(s"sbt is running (${(System.nanoTime() - started) / 1_000_000} ms)")
         path
       case None =>
@@ -227,6 +267,10 @@ final class SbtServer(val base: Path, start: StartMode, val log: String => Unit)
       .redirectInput(ProcessBuilder.Redirect.from(File(if SbtServer.windows then "NUL" else "/dev/null")))
     // sbt sets this for the processes it forks; an sbt started with it takes its terminal from it.
     builder.environment().remove("SBT_TERMINAL_PROPS")
+    envOverrides.foreach {
+      case (key, Some(value)) => builder.environment().put(key, value)
+      case (key, None)        => builder.environment().remove(key)
+    }
     val process = builder.start()
     if process.waitFor(StartWait.toMinutes, TimeUnit.MINUTES) then process.exitValue()
     else

@@ -107,9 +107,11 @@ that just stops means the server got `SIGKILL` or crashed. sbt's startup output 
 
 The build tools, `sbt-task` and `list-tasks` take `build` to run in another sbt build
 (its directory, e.g. `../my-library`), whose sbt server is started when needed. Their
-results show the output's warnings and errors (and its last lines when the command
-failed), or the lines matching `logFilter`, a regular expression; the whole output is
-saved under `project/target/sbta/logs/`, and the result names the file.
+results show a short output whole, and a longer one's warnings, errors and last 30
+lines, or the lines matching `logFilter`, a regular expression; the whole output is
+saved under `project/target/sbta/logs/`, and the result names the file. Their
+`environment` gives sbt system properties (set in its JVM, then the build reloads) and
+environment variables (sbt restarts with them), which stay for later calls.
 
 Plus the [javadocs.dev](https://www.javadocs.dev/mcp) tools, proxied. Commands run on
 sbt's command loop one at a time, shared with any other sbt client; cancelling a call

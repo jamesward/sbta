@@ -14,7 +14,10 @@ import sjsonnew.support.scalajson.unsafe.{ CompactPrinter, Converter }
  * It adds the command `sbtaEval <id> <key>`, which reads a setting or runs a task and
  * answers the channel that sent it with the notification
  * `sbta/result {"id": <id>, "result": <JSON text>}`, the text being
- * `{"value": <the value as JSON>}`, `{"noSuchKey": <message>}` or `{"error": <message>}`.
+ * `{"value": <the value as JSON>}`, `{"noSuchKey": <message>}` or `{"error": <message>}`;
+ * and `sbtaProperties <id> <property>…`, which sets (`<key>:<value>`) or clears (`<key>`)
+ * system properties in sbt's JVM, each part Base64 (standard alphabet, unpadded), and
+ * answers `{"value": [<the keys whose value changed>]}`.
  *
  * Compiled once for sbt 1 (Scala 2.12, against the oldest sbt 1 sbta supports) and once
  * for sbt 2 (Scala 3); [[Versioned]] holds what differs. It lives in package `sbt` to reach
@@ -22,19 +25,49 @@ import sjsonnew.support.scalajson.unsafe.{ CompactPrinter, Converter }
  */
 object SbtaBridge extends (State => State) {
   val Eval         = "sbtaEval"
+  val Properties   = "sbtaProperties"
   val ResultMethod = "sbta/result"
 
-  def apply(s: State): State =
-    if (s.definedCommands.exists(_.nameOption.contains(Eval))) s
-    else s.copy(definedCommands = s.definedCommands :+ eval)
+  def apply(s: State): State = {
+    // A server that loaded an older bridge has `sbtaEval` and not the newer commands.
+    val missing = List(Eval -> eval, Properties -> properties).collect {
+      case (name, command) if !s.definedCommands.exists(_.nameOption.contains(name)) => command
+    }
+    if (missing.isEmpty) s else s.copy(definedCommands = s.definedCommands ++ missing)
+  }
+
+  private def answer(state: State, id: String, result: JValue): Unit =
+    StandardMain.exchange.channels.collectFirst {
+      case c: NetworkChannel if state.source.exists(_.channelName == c.name) => c
+    }.foreach(_.jsonRpcNotify(ResultMethod, Map("id" -> id, "result" -> CompactPrinter(result))))
+
+  private def properties: Command = Command.args(Properties, "<id> <property>...") { (state, args) =>
+    args.toList match {
+      case id :: entries =>
+        def text(part: String) = new String(java.util.Base64.getDecoder.decode(part), java.nio.charset.StandardCharsets.UTF_8)
+        val changed = entries.flatMap { entry =>
+          entry.split(":", 2) match {
+            case Array(k, v) =>
+              val (key, value) = (text(k), text(v))
+              if (System.getProperty(key) == value) Nil else { System.setProperty(key, value); List(key) }
+            case Array(k) =>
+              val key = text(k)
+              if (System.getProperty(key) == null) Nil else { System.clearProperty(key); List(key) }
+            case _ => Nil
+          }
+        }
+        answer(state, id, obj("value" -> JArray(changed.map(k => JString(k): JValue).toArray)))
+        state
+      case _ =>
+        state.log.error(s"usage: $Properties <id> <property>...")
+        state.fail
+    }
+  }
 
   private def eval: Command = Command.args(Eval, "<id> <key>") { (state, args) =>
     args.toList match {
       case id :: key if key.nonEmpty =>
-        val result = evaluate(state, key.mkString(" "))
-        StandardMain.exchange.channels.collectFirst {
-          case c: NetworkChannel if state.source.exists(_.channelName == c.name) => c
-        }.foreach(_.jsonRpcNotify(ResultMethod, Map("id" -> id, "result" -> CompactPrinter(result))))
+        answer(state, id, evaluate(state, key.mkString(" ")))
         state
       case _ =>
         state.log.error(s"usage: $Eval <id> <key>")
