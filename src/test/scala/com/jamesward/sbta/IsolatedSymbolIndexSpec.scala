@@ -51,6 +51,9 @@ object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
           val traits            = session.globSearch("*", Some("isolatedfixture"), 1000, Set("trait"))
           val packages          = session.globSearch("*fixture", None, 100, Set("package"))
           val valsAndMethods    = session.globSearch("*", Some("isolatedfixture"), 1000, Set("val", "method"))
+          val qualified         = session.globSearch("isolatedfixture.Registry.Vers*", None, 100)
+          val inObject          = session.globSearch("*", Some("isolatedfixture.Registry"), 100)
+          val inDependencyObject = session.globSearch("scala.Option.when", None, 100)
           assertTrue(
             session.isIsolated,
             session.readerVersion.startsWith("1.10"), // the reader for this spec's Scala (3.10)
@@ -107,6 +110,11 @@ object IsolatedSymbolIndexSpec extends ZIOSpecDefault:
             valsAndMethods.exists(h => h.kind == "val" && h.fqn == "isolatedfixture.Registry$.default"),
             valsAndMethods.exists(h => h.kind == "method" && h.fqn == "isolatedfixture.Probe.ping"),
             valsAndMethods.forall(h => h.kind == "val" || h.kind == "method"),
+            // A qualified query, and an object as the scope: its members only.
+            qualified.map(_.fqn).toSet == Set("isolatedfixture.Registry$.Version", "isolatedfixture.Registry$.Version$"),
+            inObject.exists(_.fqn == "isolatedfixture.Registry$.default"),
+            inObject.forall(_.fqn.startsWith("isolatedfixture.Registry")),
+            inDependencyObject.map(_.fqn) == List("scala.Option$.when"),
           )
         finally session.close()
       }

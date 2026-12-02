@@ -183,7 +183,9 @@ these engines started.
   `$default$` getters, `writeReplace` or an object's constructor), rendered as Scala by
   `ScalaSignatures` from tasty-query's public types, without package prefixes.
   `glob-search` also takes `pattern` for `query` (`@fieldNameAliases`), as agents call it
-  that from other search tools. Its `kinds` (`SymbolKind`) filter inside the walk, before
+  that from other search tools, and a qualified query (`com.example.Api.Version*`): the
+  qualifier is the scope, as `inPackage` is, which may also be a class or object (its
+  members, compared without the `$` of an object's name). Its `kinds` (`SymbolKind`) filter inside the walk, before
   the result cap; an object is reported once, as its module class (not also its value),
   and packages only when `kinds` asks for them. A package's own definitions are listed
   before their members, so a top-level class isn't crowded out by members containing the
