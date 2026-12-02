@@ -88,7 +88,8 @@ object Setup:
     s"""## Build, Test & Dev Workflow
        |
        |- Use the MCP server `$ServerName` (this build's `./sbta --mcp`) for all sbt work: build, test and run
-       |  with `compile`, `test` (`tests` for specific classes, `full` for all), `run`, `clean` and
+       |  with `compile`, `test` (`tests` for specific classes, `full` for all), `run` (`run-background`
+       |  for a server: `jobs` and `stop-job` follow it), `clean` and
        |  `publish-local`; inspect the build with `projects`, `test-names`, `main-classes`, `dependencies` and
        |  `show`. Use `sbt-task` for any other command (e.g. `reload`) and `list-tasks` to find tasks. Don't run
        |  `sbt` or `./sbta` in a shell while the MCP tools are available; if the server is unavailable, say so and

@@ -15,8 +15,9 @@ object BuildsSpec extends ZIOSpecDefault:
         val other  = Files.createDirectories(parent.resolve("lib").resolve("project"))
         Files.writeString(other.resolve("build.properties"), "sbt.version=1.12.15\n")
         Files.createDirectories(parent.resolve("notes"))
-        val main   = SbtTools(SbtServer(here, StartMode.Never, _ => ()), _ => ())
-        val builds = Builds(here, main, _ => ())
+        val jobs   = Jobs(_ => ())
+        val main   = SbtTools(SbtServer(here, StartMode.Never, _ => ()), _ => (), jobs)
+        val builds = Builds(here, main, jobs, _ => ())
         val lib    = builds.tools(Some("../lib"))
         assertTrue(
           builds.tools(None).toOption.exists(_ eq main),

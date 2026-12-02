@@ -95,6 +95,7 @@ that just stops means the server got `SIGKILL` or crashed. sbt's startup output 
 | `compile` | Compile (`configuration`: `compile`/`test`); errors and warnings as `{severity, file, line, column, message}` |
 | `test` | Run tests (`tests` for classes or globs, `full`, `frameworkArgs`); counts and each failure's suite, test and message |
 | `run` | Run a main class with `args`; returns the program's output |
+| `run-background`, `jobs`, `stop-job` | Start a main class (a server) in the background, returning once its output matches `ready`; list the jobs with their output; stop one (all stop when the MCP server exits) |
 | `clean`, `publish-local` | Delete build outputs; publish locally (returns the coordinates) |
 | `projects` | Projects: ids, base directories, versions, Scala version, aggregation, `dependsOn` |
 | `test-names`, `main-classes` | Test classes and main classes per project |

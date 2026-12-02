@@ -248,6 +248,9 @@ object LauncherSpec extends ZIOSpecDefault:
         "test"            -> """{"project":"app"}""",
         "test"            -> """{"project":"app","full":true}""",
         "run"             -> """{"project":"app","args":["x"]}""",
+        "run-background"  -> """{"project":"app","args":["bg"],"ready":"hello"}""",
+        "jobs"            -> "{}",
+        "stop-job"        -> """{"id":"job-1"}""",
         "publish-local"   -> """{"project":"leaf"}""",
         "sbt-task"        -> """{"command":"leaf/name"}""",
         "list-tasks"      -> "{}",
@@ -299,6 +302,8 @@ object LauncherSpec extends ZIOSpecDefault:
             tools.contains("echo"), // the upstream's tools, listed through the HTTP client
             text("echo").contains("echo: hi"),
             text("run").contains("hello 1 x"),
+            text("run-background").contains("hello 1 bg"),
+            text("jobs").contains("job-1"),
             text("glob-search").contains("leaf.Leaf"),
             // From another project of the build.
             text("get-usages").contains("app/src/main/scala/App.scala:1:"),
