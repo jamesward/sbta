@@ -26,15 +26,25 @@ final class SbtTools(server: SbtServer, log: String => Unit):
 
   // ---- sbt-task / list-tasks (text) ----
 
-  def sbtTask(commandLine: String): String =
-    server.session { s =>
-      val r    = s.exec(commandLine)
-      val jobs = runClientJobs(r)
-      val status = if r.success && jobs.forall(_.exitCode == 0) then s"[ok] $commandLine" else s"[error] $commandLine: ${r.error.getOrElse("the program failed")}"
-      val body   = (r.output + jobs.map(_.output).mkString).trim
-      val (text, cut) = Text.lastChars(body, MaxLog)
-      s"$status\n(elapsed ${r.elapsedMs} ms)\n" + (if text.isEmpty then "captured output: empty" else (if cut || r.outputTruncated then "…\n" else "") + text)
-    }
+  def sbtTask(commandLine: String, logFilter: Option[String] = None): String =
+    LogView.filter(logFilter) match
+      case Left(error) => s"[error] $commandLine: $error"
+      case Right(filter) =>
+        server.session { s =>
+          val r       = s.exec(commandLine)
+          val jobs    = runClientJobs(r)
+          val success = r.success && jobs.forall(_.exitCode == 0)
+          val status  = if success then s"[ok] $commandLine" else s"[error] $commandLine: ${r.error.getOrElse("the program failed")}"
+          val body    = (r.output + jobs.map(_.output).mkString).trim
+          val view    = LogView.of(server.runtimeDir, rootBuild, commandLine, body, success, filter)
+          val shown =
+            if view.text.isEmpty then
+              if body.isEmpty then "captured output: empty"
+              else filter.fold(if success then "no warnings or errors" else "")(_ => "no lines match `logFilter`")
+            else (if view.truncated || r.outputTruncated then "…\n" else "") + view.text
+          val where = view.file.fold("")(f => s"\n(full output: $f, ${view.lines} lines${if filter.isEmpty then "; `logFilter` selects lines" else ""})")
+          s"$status\n(elapsed ${r.elapsedMs} ms)\n$shown$where"
+        }
 
   def listTasks(all: Boolean, task: Option[String]): String =
     val command = task.map(_.trim).filter(_.nonEmpty) match
@@ -51,26 +61,33 @@ final class SbtTools(server: SbtServer, log: String => Unit):
   def run(tool: String, args: Map[String, List[String]]): String =
     def arg(name: String): Option[String] = args.get(name).flatMap(_.headOption).map(_.trim).filter(_.nonEmpty)
     try
-      // A project of another build (a `RootProject`/`ProjectRef` dependency) needs its build in the reference.
-      val project = arg("project").map(projectRef)
-      def one(name: String): Option[String] = if name == "project" then project else arg(name)
-      tool match
-        case "compile" =>
-          val config = if one("configuration").contains("test") then "Test / " else ""
-          action(s"${scope(one("project"))}${config}compile")
-        case "test"          => test(one("project"), args.getOrElse("tests", Nil), one("full").contains("true"), args.getOrElse("frameworkArgs", Nil))
-        case "run"           => runMain(one("project"), one("mainClass"), args.getOrElse("args", Nil))
-        case "clean"         => action(s"${scope(one("project"))}clean")
-        case "publish-local" => publishLocal(one("project"))
-        case "projects"      => projects()
-        case "test-names"    => testNames(one("project"))
-        case "main-classes"  => mainClasses(one("project"))
-        case "show"          => show(one("key").getOrElse(""))
-        case "dependencies"  => dependencies(one("project"), one("configuration").getOrElse("compile"))
-        case other           => s"unknown tool $other"
+      LogView.filter(arg("logFilter")) match
+        case Left(error) => s"$tool: $error"
+        case Right(filter) => runTool(tool, args, filter)
     catch
       case e: InterruptedException => throw e
       case NonFatal(e) => s"$tool: ${Option(e.getMessage).getOrElse(e.toString)}"
+
+  private def runTool(tool: String, args: Map[String, List[String]], filter: Option[java.util.regex.Pattern]): String =
+    def arg(name: String): Option[String] = args.get(name).flatMap(_.headOption).map(_.trim).filter(_.nonEmpty)
+    given LogFilter = LogFilter(filter)
+    // A project of another build (a `RootProject`/`ProjectRef` dependency) needs its build in the reference.
+    val project = arg("project").map(projectRef)
+    def one(name: String): Option[String] = if name == "project" then project else arg(name)
+    tool match
+      case "compile" =>
+        val config = if one("configuration").contains("test") then "Test / " else ""
+        action(s"${scope(one("project"))}${config}compile")
+      case "test"          => test(one("project"), args.getOrElse("tests", Nil), one("full").contains("true"), args.getOrElse("frameworkArgs", Nil))
+      case "run"           => runMain(one("project"), one("mainClass"), args.getOrElse("args", Nil))
+      case "clean"         => action(s"${scope(one("project"))}clean")
+      case "publish-local" => publishLocal(one("project"))
+      case "projects"      => projects()
+      case "test-names"    => testNames(one("project"))
+      case "main-classes"  => mainClasses(one("project"))
+      case "show"          => show(one("key").getOrElse(""))
+      case "dependencies"  => dependencies(one("project"), one("configuration").getOrElse("compile"))
+      case other           => s"unknown tool $other"
 
   private def scope(project: Option[String]): String = project.fold("")(p => s"$p / ")
 
@@ -101,12 +118,12 @@ final class SbtTools(server: SbtServer, log: String => Unit):
             Nil
       SbtTools.projectRef(id, ts.map(t => (t.build == rootBuild, t.buildUri, t.project)))
 
-  private def action(command: String): String =
+  private def action(command: String)(using LogFilter): String =
     server.session(s => actionJson(s.exec(command)).toJson)
 
-  private def actionJson(r: ExecResult, extra: (String, Json)*): Json.Obj =
-    val (text, cut) = Text.lastChars(r.output, MaxLog)
-    val problems    = r.diagnostics.take(MaxProblems)
+  private def actionJson(r: ExecResult, extra: (String, Json)*)(using filter: LogFilter): Json.Obj =
+    val view     = LogView.of(server.runtimeDir, rootBuild, r.commandLine, r.output, r.success, filter.pattern)
+    val problems = r.diagnostics.take(MaxProblems)
     Json.Obj(
       (Seq[(String, Json)](
         "command"      -> Json.Str(r.commandLine),
@@ -115,9 +132,10 @@ final class SbtTools(server: SbtServer, log: String => Unit):
         "errorCount"   -> Json.Num(r.diagnostics.count(_.severity == "error")),
         "warningCount" -> Json.Num(r.diagnostics.count(_.severity == "warning")),
         "problems"     -> Json.Arr(problems.map(problemJson)*),
-        "log"          -> Json.Str(text),
-        "logTruncated" -> Json.Bool(cut || r.outputTruncated),
-      ) ++ r.error.map(e => "error" -> Json.Str(e)) ++ extra)*
+        "log"          -> Json.Str(view.text),
+        "logTruncated" -> Json.Bool(view.truncated || r.outputTruncated),
+        "logLines"     -> Json.Num(view.lines),
+      ) ++ view.file.map(f => "logFile" -> Json.Str(f)) ++ r.error.map(e => "error" -> Json.Str(e)) ++ extra)*
     )
 
   private def problemJson(d: Diagnostic): Json =
@@ -131,7 +149,7 @@ final class SbtTools(server: SbtServer, log: String => Unit):
 
   // ---- test ----
 
-  private def test(project: Option[String], tests: List[String], full: Boolean, frameworkArgs: List[String]): String =
+  private def test(project: Option[String], tests: List[String], full: Boolean, frameworkArgs: List[String])(using LogFilter): String =
     server.session { s =>
       val p = scope(project)
       val fargs = if frameworkArgs.isEmpty then "" else " -- " + frameworkArgs.map(quote).mkString(" ")
@@ -170,7 +188,7 @@ final class SbtTools(server: SbtServer, log: String => Unit):
 
   final case class JobResult(exitCode: Int, output: String)
 
-  private def runMain(project: Option[String], mainClass: Option[String], args: List[String]): String =
+  private def runMain(project: Option[String], mainClass: Option[String], args: List[String])(using LogFilter): String =
     server.session { s =>
       val p       = scope(project)
       val argText = args.map(quote).mkString(" ")
@@ -230,7 +248,7 @@ final class SbtTools(server: SbtServer, log: String => Unit):
 
   private val Published = """published\s+\S+\s+to\s+(\S+)""".r
 
-  private def publishLocal(project: Option[String]): String =
+  private def publishLocal(project: Option[String])(using LogFilter): String =
     server.session { s =>
       val r = s.exec(s"${scope(project)}publishLocal")
       // e.g. `published app_3 to /home/u/.ivy2/local/org/app_3/0.1.0/jars/app_3.jar`: org/module/version
@@ -561,6 +579,9 @@ final class SbtTools(server: SbtServer, log: String => Unit):
   private def quote(arg: String): String =
     if arg.nonEmpty && !arg.exists(c => c.isWhitespace || c == '"') then arg
     else "\"" + arg.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+/** The `logFilter` of the call being answered: which log lines its result shows (see [[LogView]]). */
+final case class LogFilter(pattern: Option[java.util.regex.Pattern])
 
 object SbtTools:
 
