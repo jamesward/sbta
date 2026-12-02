@@ -67,6 +67,11 @@ object LauncherSpec extends ZIOSpecDefault:
         |lazy val skillsJarsFiles = taskKey[Seq[String]]("SkillsJars")
         |lazy val root = (project in file(".")).aggregate(mid, app)
         |  .settings(skillsJarsFiles := Seq((baseDirectory.value / "skills.jar").getAbsolutePath))
+        |// What sbt was given, read as a build definition reads `-Dlocal` or a credential.
+        |lazy val probeProperty = settingKey[String]("sbta.probe, as the build loaded")
+        |ThisBuild / probeProperty := sys.props.getOrElse("sbta.probe", "unset")
+        |lazy val probeEnv = taskKey[String]("SBTA_PROBE in sbt's environment")
+        |ThisBuild / probeEnv := sys.env.getOrElse("SBTA_PROBE", "unset")
         |""".stripMargin,
     )
     writeSkillsJar(dir.resolve("skills.jar"))
@@ -206,6 +211,7 @@ object LauncherSpec extends ZIOSpecDefault:
       everyTool(dir),
       skillsThroughTheBridge(dir),
       reloadThroughSbtTask(dir),
+      environmentThroughTools(dir),
       failedReloadThroughSbtTask(sbtVersion),
       rebootThroughSbtTask(sbtVersion),
       failedChainThroughSbtTask(sbtVersion),
@@ -367,6 +373,48 @@ object LauncherSpec extends ZIOSpecDefault:
           text(reload).contains("[ok] reload"),
           ok(after),
           text(after).contains("app"),
+        )
+      }
+    } @@ TestAspect.ifProp("os.name")(!_.toLowerCase.contains("win"))
+
+  /**
+   * A call's `environment`: a system property reaches the build definition through a
+   * reload (the server keeps running), and an environment variable through a restart,
+   * after which both are in effect for later calls; the result says what was done.
+   */
+  private def environmentThroughTools(dir: Path) =
+    test("`environment`: system properties by a reload, environment variables by a restart, kept for later calls") {
+      ZIO.attemptBlocking {
+        val mcp = McpProcess.start(
+          dir,
+          List(Path.of(java.lang.System.getProperty("java.home"), "bin", "java").toString, "-jar", jar.toString, "--mcp", "--docs-url=none"),
+          Map("SBTA_RELEASES_URL" -> repo.toUri.toString),
+        )
+        def call(id: Int, args: String) =
+          mcp.send(s"""{"jsonrpc":"2.0","id":$id,"method":"tools/call","params":{"name":"sbt-task","arguments":$args}}""")
+          mcp.response(id, 300).flatMap(path(_, "result", "content")).map(_.toJson).getOrElse("")
+        try
+          mcp.send("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"spec","version":"1"}}}""")
+          mcp.send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""")
+          mcp.response(1, 60)
+          val before   = call(2, """{"command":"show probeProperty"}""")
+          val property = call(3, """{"command":"show probeProperty","environment":{"systemProperties":{"sbta.probe":"on"}}}""")
+          val same     = call(4, """{"command":"show probeProperty","environment":{"systemProperties":{"sbta.probe":"on"}}}""")
+          val env      = call(5, """{"command":"show probeEnv","environment":{"env":{"SBTA_PROBE":"set"}}}""")
+          val after    = call(6, """{"command":"show probeEnv"}""")
+          (before, property, same, env, after)
+        finally mcp.close()
+      }.map { case (before, property, same, env, after) =>
+        assertTrue(
+          before.contains("unset"),
+          property.contains("reloaded the build"),
+          property.contains("on"),
+          !same.contains("reloaded"), // unchanged: nothing to do
+          same.contains("on"),
+          env.contains("restarted sbt with SBTA_PROBE set"),
+          env.contains("[info] set"),
+          after.contains("[info] set"),
+          !after.contains("restarted"),
         )
       }
     } @@ TestAspect.ifProp("os.name")(!_.toLowerCase.contains("win"))

@@ -12,17 +12,22 @@ import scala.util.control.NonFatal
 /**
  * What a tool result shows of a command's console output. The whole output goes to a
  * file (`project/target/sbta/logs/`), which the result names, and the result carries
- * only the lines that matter: the lines matching the caller's filter; otherwise, for a
- * command that succeeded, its warnings and errors, and for one that failed, those and
- * its last lines. Tests' own logging, the bulk of a test run's output, stays in the file.
+ * only the lines that matter: the lines matching the caller's filter; otherwise a short
+ * output whole (a `show`'s value, say), and of a longer one its warnings and errors and
+ * its last lines, where sbt and test frameworks summarize. Tests' own logging, the bulk
+ * of a test run's output, stays in the file.
  */
 object LogView:
 
   /** At most this many characters of selected lines are returned (the last ones). */
   val MaxChars = 20_000
 
-  /** Lines from the end of a failed command's output, where sbt and test frameworks summarize. */
-  val FailureTail = 30
+  /** An output up to this many lines (and [[ShortChars]]) is shown whole. */
+  val ShortLines = 60
+  val ShortChars = 6_000
+
+  /** Lines from the end of a longer output, where sbt and test frameworks summarize. */
+  val Tail = 30
 
   /** The newest log files kept (one per command). */
   val Kept = 30
@@ -46,19 +51,19 @@ object LogView:
   private val Notable = """^\[(warn|error)\]""".r
 
   /** The lines a result shows (see [[LogView]]). */
-  def select(output: String, success: Boolean, filter: Option[Pattern]): (String, Boolean) =
+  def select(output: String, filter: Option[Pattern]): (String, Boolean) =
     val lines = output.linesIterator.toVector
     val chosen = filter match
       case Some(p) => lines.filter(l => p.matcher(l).find())
+      case None if lines.size <= ShortLines && output.length <= ShortChars => lines
       case None =>
         val notable = lines.zipWithIndex.filter((l, _) => Notable.findPrefixOf(l).isDefined).map(_._2)
-        val tail    = if success then Vector.empty else lines.indices.takeRight(FailureTail)
-        (notable ++ tail).distinct.sorted.map(lines)
+        (notable ++ lines.indices.takeRight(Tail)).distinct.sorted.map(lines)
     Text.lastChars(chosen.mkString("\n"), MaxChars)
 
   /** Save `output` under `runtimeDir/logs` for `command`, and select from it. */
-  def of(runtimeDir: Path, root: Path, command: String, output: String, success: Boolean, filter: Option[Pattern]): View =
-    val (text, cut) = select(output, success, filter)
+  def of(runtimeDir: Path, root: Path, command: String, output: String, filter: Option[Pattern]): View =
+    val (text, cut) = select(output, filter)
     View(text, cut, output.linesIterator.size, save(runtimeDir, root, command, output))
 
   private val Stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
