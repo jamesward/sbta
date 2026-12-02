@@ -314,7 +314,10 @@ object SbtaSpec extends ZIOSpecDefault:
       assertTrue(
         aliased.toOption.map(a => (a.query, a.inPackage)).contains(("*Version*", Some("com.example"))),
         named.toOption.map(a => (a.query, a.inPackage)).contains(("*Version*", None)),
-        properties.contains(List("query", "inPackage")),
+        properties.contains(List("query", "inPackage", "kinds")),
+        input.decode(Some(Json.Obj("query" -> Json.Str("*"), "kinds" -> Json.Arr(Json.Str("class"), Json.Str("trait")))))
+          .toOption.flatMap(_.kinds).contains(List(SymbolKind.Class, SymbolKind.Trait)),
+        input.decode(Some(Json.Obj("query" -> Json.Str("*"), "kinds" -> Json.Arr(Json.Str("function"))))).isLeft,
       )
     },
     test("the log says what each command did: run and finished, queued, still running with its last output, and cancelled with its output") {

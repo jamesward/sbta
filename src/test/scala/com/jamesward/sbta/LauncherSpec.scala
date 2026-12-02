@@ -235,6 +235,7 @@ object LauncherSpec extends ZIOSpecDefault:
         "glob-search"     -> """{"query":"*","inPackage":"leaf"}""",
         "inspect"         -> """{"symbol":"leaf.Leaf"}""",
         "symbol-location" -> """{"symbol":"leaf.Leaf"}""",
+        "get-usages"      -> """{"symbol":"leaf.Leaf.x"}""",
         "dependencies"    -> """{"project":"app"}""",
         "show"            -> """{"key":"app / name"}""",
         "show"            -> """{"key":"app / Compile / mainClass"}""",
@@ -293,6 +294,8 @@ object LauncherSpec extends ZIOSpecDefault:
             text("echo").contains("echo: hi"),
             text("run").contains("hello 1 x"),
             text("glob-search").contains("leaf.Leaf"),
+            // From another project of the build.
+            text("get-usages").contains("app/src/main/scala/App.scala:1:"),
             fullTest.contains("app / testFull") == sbt2,
           )
       }

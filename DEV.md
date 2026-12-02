@@ -183,7 +183,22 @@ these engines started.
   `$default$` getters, `writeReplace` or an object's constructor), rendered as Scala by
   `ScalaSignatures` from tasty-query's public types, without package prefixes.
   `glob-search` also takes `pattern` for `query` (`@fieldNameAliases`), as agents call it
-  that from other search tools.
+  that from other search tools. Its `kinds` (`SymbolKind`) filter inside the walk, before
+  the result cap; an object is reported once, as its module class (not also its value),
+  and packages only when `kinds` asks for them. A package's own definitions are listed
+  before their members, so a top-level class isn't crowded out by members containing the
+  query.
+- **`get-usages`** (`SymbolUsages`) compiles the root build's main and test targets,
+  then walks the typed trees of every top-level definition in their class directories
+  (the index holds the test class directories and classpath too; `glob-search` still
+  searches only the main ones). A reference is an `Ident`/`Select` whose symbol is a
+  target or overrides one, a `TypeIdent`/`SelectTypeTree`/`TermRefTypeTree` (an inferred
+  type is a `TypeWrapper`, skipped), or an `import` selector inside a class or object.
+  Positions that are synthetic, zero-extent or in another file (an inlined expansion)
+  are dropped, and each is reported at its point (the name). Not found: calls to
+  `inline` methods (TASTy keeps only the expansion, with the caller's class), and a
+  file's top-level imports, which TASTy Query keeps on the top-level class only
+  internally (`topLevelTasty`).
 - **Aggregation** (not in BSP) comes from `show <p> / name`: sbt prints a
   `<q> / name` block for each project `q` that `p` aggregates (transitively); direct
   aggregates are the ones not reached through another. One command per root-build

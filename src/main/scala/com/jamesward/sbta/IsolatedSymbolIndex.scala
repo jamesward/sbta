@@ -20,6 +20,9 @@ private[sbta] object IsolatedSymbolIndex:
 
   final case class Hit(kind: String, fqn: String)
 
+  /** A reference: the source path as compiled, and its 1-based line and column. */
+  final case class Usage(path: String, line: Int, column: Int)
+
   final class Session private[IsolatedSymbolIndex] (
       loader: URLClassLoader,
       bridge: Object,
@@ -27,6 +30,7 @@ private[sbta] object IsolatedSymbolIndex:
       globMethod: Method,
       inspectMethod: Method,
       locationMethod: Method,
+      usagesMethod: Method,
       val readerVersion: String,
       val runtimeScalaVersion: String,
   ) extends AutoCloseable:
@@ -35,8 +39,8 @@ private[sbta] object IsolatedSymbolIndex:
       (bridge.getClass.getClassLoader eq loader) &&
         (loader.getParent eq ClassLoader.getPlatformClassLoader)
 
-    def globSearch(query: String, inPackage: Option[String], limit: Int): List[Hit] = synchronized {
-      val encoded = invoke(globMethod, context, query, inPackage.orNull, Int.box(limit))
+    def globSearch(query: String, inPackage: Option[String], limit: Int, kinds: Set[String] = Set.empty): List[Hit] = synchronized {
+      val encoded = invoke(globMethod, context, query, inPackage.orNull, Int.box(limit), kinds.toList.asJava)
         .asInstanceOf[java.util.List[String]]
       encoded.asScala.toList.flatMap { value =>
         value.indexOf('\u0000') match {
@@ -48,6 +52,17 @@ private[sbta] object IsolatedSymbolIndex:
 
     def inspect(fqn: String): Option[String] = synchronized {
       Option(invoke(inspectMethod, context, fqn).asInstanceOf[String])
+    }
+
+    /** None when the symbol cannot be found. */
+    def usages(fqn: String): Option[List[Usage]] = synchronized {
+      Option(invoke(usagesMethod, context, fqn).asInstanceOf[java.util.List[String]]).map(_.asScala.toList.flatMap { value =>
+        value.split('\u0000') match {
+          case Array(path, line, column) =>
+            line.toIntOption.zip(column.toIntOption).map((l, c) => Usage(path, l, c)).toList
+          case _ => Nil
+        }
+      })
     }
 
     def location(fqn: String): Option[String] = synchronized {
@@ -65,7 +80,11 @@ private[sbta] object IsolatedSymbolIndex:
       }
   end Session
 
-  def open(entries: List[Path], searchEntries: List[Path], targetScalaVersion: String): Session =
+  /**
+   * @param searchEntries the build's own entries `glob-search` searches
+   * @param usageEntries  the build's own entries `get-usages` reads
+   */
+  def open(entries: List[Path], searchEntries: List[Path], usageEntries: List[Path], targetScalaVersion: String): Session =
     val readerUrl  = readerFor(targetScalaVersion)
     val runtimeUrls = matchingScalaRuntime(entries, targetScalaVersion).map(_.toUri.toURL)
     val urls = (symbolRuntimeUrl :: readerUrl :: (runtimeUrls ++ entries.map(_.toUri.toURL))).distinct.toArray
@@ -76,7 +95,7 @@ private[sbta] object IsolatedSymbolIndex:
         val bridgeClass = Class.forName("com.jamesward.sbta.IsolatedSymbolBridge$", true, loader)
         val bridge      = bridgeClass.getField("MODULE$").get(null)
         val methods     = bridgeClass.getMethods.iterator.map(method => method.getName -> method).toMap
-        val context = methods("create").invoke(bridge, entries.asJava, searchEntries.asJava).asInstanceOf[Object]
+        val context = methods("create").invoke(bridge, entries.asJava, searchEntries.asJava, usageEntries.asJava).asInstanceOf[Object]
         val version = methods("readerVersion").invoke(bridge).asInstanceOf[String]
         val runtimeVersion = methods("runtimeScalaVersion").invoke(bridge).asInstanceOf[String]
         new Session(
@@ -86,6 +105,7 @@ private[sbta] object IsolatedSymbolIndex:
           methods("globSearch"),
           methods("inspect"),
           methods("location"),
+          methods("usages"),
           version,
           runtimeVersion,
         )

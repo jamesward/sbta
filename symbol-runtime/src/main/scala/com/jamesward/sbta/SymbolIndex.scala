@@ -26,11 +26,23 @@ object SymbolIndex {
 
   final case class Hit(kind: String, fqn: String)
 
+  /**
+   * The kinds a hit can have, as `glob-search` reports them and takes in `kinds` (the
+   * same names as sbta's `SymbolKind`, which can't share this type across the
+   * classloader boundary).
+   */
+  val Kinds: List[String] = List("package", "class", "trait", "object", "method", "val", "type")
+
+  /**
+   * @param kinds only hits of these kinds (all but packages when empty: a package is
+   *              found only when asked for)
+   */
   def globSearch(
       query: String,
       inPackage: Option[String] = None,
       limit: Int = 100,
       searchEntries: List[ClasspathEntry] = Nil,
+      kinds: Set[String] = Set.empty,
   )(using ctx: Context): List[Hit] = {
     val q             = query.toLowerCase.trim
     val listAll       = q.isEmpty || q == "*"
@@ -52,42 +64,65 @@ object SymbolIndex {
         glob.fold(n.contains(q))(_.matches(n))
       }
 
+    def wanted(kind: String): Boolean =
+      if kinds.isEmpty then kind != "package" else kinds.contains(kind)
+
     def fqn(sym: Symbol): String =
       try sym.displayFullName
       catch { case NonFatal(_) => sym.toString }
 
-    def addMember(kind: String, sym: TermOrTypeSymbol, name: String): Unit =
+    def add(kind: String, sym: Symbol, name: String): Unit =
+      if out.size < limit && wanted(kind) && matches(name) then out += Hit(kind, fqn(sym))
+
+    // An object's value duplicates its module class, which is reported as the object.
+    def addTerm(t: TermSymbol): Unit =
+      if !t.isModuleVal && visible(t) then add(if t.isMethod then "method" else "val", t, t.name.toString)
+
+    def addMember(sym: TermOrTypeSymbol): Unit =
       if out.size < limit && withinBudget then
         visited += 1
-        if matches(name) && visible(sym) then out += Hit(kind, fqn(sym))
-
-    def visit(sym: Symbol): Unit = {
-      if (out.size >= limit || !withinBudget) return
-      visited += 1
-      try
         sym match {
-          case pkg: PackageSymbol =>
-            pkg.declarations.iterator
-              .takeWhile(_ => out.size < limit && withinBudget)
-              .foreach(visit)
-          case cls: ClassSymbol =>
-            if (matches(cls.name.toString) && visible(cls)) out += Hit(kindOf(cls), fqn(cls))
-            // ClassSymbol.declarations is List[TermOrTypeSymbol] (sealed:
-            // TermSymbol | TypeSymbol), so these cases are exhaustive.
-            cls.declarations.iterator
-              .takeWhile(_ => out.size < limit && withinBudget)
-              .foreach {
-                case nested: ClassSymbol => visit(nested)
-                case t: TermSymbol       => addMember("method", t, t.name.toString)
-                case ty: TypeSymbol      => addMember("type", ty, ty.name.toString)
-              }
-          case t: TermSymbol =>
-            if (matches(t.name.toString)) out += Hit("term", fqn(t))
-          case ty: TypeSymbol =>
-            if (matches(ty.name.toString)) out += Hit("type", fqn(ty))
+          case t: TermSymbol  => addTerm(t)
+          case ty: TypeSymbol => if visible(ty) then add("type", ty, ty.name.toString)
         }
-      catch { case NonFatal(_) => () } // some symbols fail to force; skip them
+
+    // Some symbols fail to force: skip them.
+    def guarded(f: => Unit): Unit =
+      try f catch { case NonFatal(_) => () }
+
+    def addSelf(sym: Symbol): Unit = sym match {
+      case pkg: PackageSymbol => if pkg != ctx.defn.RootPackage then add("package", pkg, pkg.name.toString)
+      case cls: ClassSymbol   => if visible(cls) then add(kindOf(cls), cls, cls.name.toString)
+      case t: TermSymbol      => addTerm(t)
+      case ty: TypeSymbol     => if visible(ty) then add("type", ty, ty.name.toString)
     }
+
+    def descend(sym: Symbol): Unit = sym match {
+      case pkg: PackageSymbol =>
+        // The package's own definitions before their members: a top-level class isn't
+        // crowded out of the results by members whose names contain the query.
+        val decls = pkg.declarations
+        decls.iterator.takeWhile(_ => out.size < limit && withinBudget).foreach { d =>
+          visited += 1
+          guarded(addSelf(d))
+        }
+        decls.iterator.takeWhile(_ => out.size < limit && withinBudget).foreach(d => guarded(descend(d)))
+      case cls: ClassSymbol =>
+        // ClassSymbol.declarations is List[TermOrTypeSymbol] (sealed:
+        // TermSymbol | TypeSymbol), so these cases are exhaustive.
+        cls.declarations.iterator
+          .takeWhile(_ => out.size < limit && withinBudget)
+          .foreach {
+            case nested: ClassSymbol => visit(nested)
+            case member              => addMember(member)
+          }
+      case _ => ()
+    }
+
+    def visit(sym: Symbol): Unit =
+      if out.size < limit && withinBudget then
+        visited += 1
+        guarded { addSelf(sym); descend(sym) }
 
     def inRequestedPackage(sym: Symbol): Boolean =
       inPackage.forall { pkg =>
@@ -95,8 +130,15 @@ object SymbolIndex {
         fullName == pkg || fullName.startsWith(pkg + ".")
       }
 
+    /** The packages a top-level symbol is in, innermost first, up to (not including) the root. */
+    def packagesOf(sym: Symbol): List[PackageSymbol] =
+      Iterator.iterate(Option(sym.owner))(_.flatMap(s => Option(s.owner)))
+        .takeWhile(_.isDefined).flatten
+        .collect { case p: PackageSymbol if p != ctx.defn.RootPackage => p }
+        .toList
+
     var rootsScanned = 0
-    val roots: Iterator[Symbol] =
+    val roots: List[Symbol] =
       if searchEntries.nonEmpty then
         searchEntries.iterator
           .flatMap { entry =>
@@ -109,13 +151,19 @@ object SymbolIndex {
             allowed
           }
           .filter(inRequestedPackage)
+          .toList
       else
-        (inPackage match {
+        inPackage match {
           case Some(pkg) =>
             try List(ctx.findPackage(pkg))
             catch { case NonFatal(_) => Nil }
           case None => List(ctx.defn.RootPackage)
-        }).iterator
+        }
+    // The build's own packages: those its top-level symbols are in (within `inPackage`).
+    if searchEntries.nonEmpty && wanted("package") then
+      roots.flatMap(r => attempt(packagesOf(r)).getOrElse(Nil)).distinct
+        .filter(inRequestedPackage)
+        .foreach(p => add("package", p, p.name.toString))
     roots.foreach(visit)
     // A package the build's own entries have nothing in: a dependency's, read from the
     // whole classpath (which isn't enumerated otherwise).
@@ -201,7 +249,7 @@ object SymbolIndex {
    * Public, and written in the source: not private or package-private, and not one the
    * compiler adds (a default argument's `f$default$1`, an object's `writeReplace`).
    */
-  private def visible(s: TermOrTypeSymbol): Boolean =
+  private[sbta] def visible(s: TermOrTypeSymbol): Boolean =
     try {
       val name = s.name.toString
       val scopedPrivate = s.visibility match {
@@ -221,7 +269,7 @@ object SymbolIndex {
       }
     catch { case NonFatal(_) => s"type ${t.name}" }
 
-  private def attempt[A](f: => A): Option[A] =
+  private[sbta] def attempt[A](f: => A): Option[A] =
     try Some(f) catch { case NonFatal(_) => None }
 
   /**
@@ -247,7 +295,7 @@ object SymbolIndex {
     }
   }
 
-  private def findClass(fqn: String)(using ctx: Context): Option[ClassSymbol] =
+  private[sbta] def findClass(fqn: String)(using ctx: Context): Option[ClassSymbol] =
     attempt(ctx.findTopLevelClass(fqn))
       .orElse(attempt(ctx.findTopLevelModuleClass(fqn)))
       .orElse(attempt(ctx.findStaticClass(fqn)))

@@ -96,7 +96,8 @@ object Setup:
        |- After editing Scala 3 sources, check them with `check` (pass the edited files: a fast type check
        |  without compiling; `"scope":"module"` after changing an API), then run `compile` and `test` before
        |  declaring the work done.
-       |- For Scala symbols use `glob-search` (find or list), `inspect` (members and signatures) and
-       |  `symbol-location` (source location) rather than text search or guessing APIs. JavaDoc/ScalaDoc
+       |- For Scala symbols use `glob-search` (find or list, `kinds` to narrow), `inspect` (members and
+       |  signatures), `symbol-location` (source location) and `get-usages` (references, before a rename or
+       |  signature change) rather than text search or guessing APIs. JavaDoc/ScalaDoc
        |  lookups are the proxied javadocs.dev tools of the same server.
        |""".stripMargin

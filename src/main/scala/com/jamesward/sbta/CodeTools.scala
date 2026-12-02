@@ -247,19 +247,23 @@ final class CodeTools(server: SbtServer, log: String => Unit, docsTools: Boolean
   // ---- symbols ----
 
   /**
-   * Bring the symbol index up to date: compile the root build's main sources (unless
-   * sbt is busy, in which case the last compile is used), and point the index at
-   * their class directories and classpath. Returns a note for the result, if any.
+   * Bring the symbol index up to date: compile the root build's main sources (and,
+   * with `withTests`, its test sources) unless sbt is busy, in which case the last
+   * compile is used, and point the index at their class directories and classpaths.
+   * Searches cover the main sources; usages, the test sources too. Returns a note for
+   * the result, if any.
    */
-  private def refreshSymbols(): Option[String] =
+  private def refreshSymbols(withTests: Boolean = false): Option[String] =
     val (modules, modelNote) = model()
-    val main = modules.filter(m => m.build == root && m.configuration == "Compile")
+    val main  = modules.filter(m => m.build == root && m.configuration == "Compile")
+    val tests = modules.filter(m => m.build == root && m.configuration == "Test")
+    val compiled = if withTests then main ++ tests else main
     val compileNote =
-      if main.isEmpty then None
+      if compiled.isEmpty then None
       else
         try
           server.session { s =>
-            val ids = Json.Obj("targets" -> Json.Arr(main.map(m => Json.Obj("uri" -> Json.Str(m.uri)))*))
+            val ids = Json.Obj("targets" -> Json.Arr(compiled.map(m => Json.Obj("uri" -> Json.Str(m.uri)))*))
             // sbt 1 doesn't report a queued request: bound the wait instead.
             s.bspUnlessBusy("buildTarget/compile", ids, maxWaitMillis = 10_000) match
               case None => Some("sbt is busy (or the compile takes longer than 10 s): symbols are as of the last compile")
@@ -271,11 +275,12 @@ final class CodeTools(server: SbtServer, log: String => Unit, docsTools: Boolean
           case e: InterruptedException => throw e
           case e: RpcError             => Some(Failed)
     val classDirs = main.flatMap(_.classDirectory)
-    val entries   = (classDirs ++ main.flatMap(_.classpath)).distinct.filter(Files.exists(_))
+    val allDirs   = (classDirs ++ tests.flatMap(_.classDirectory)).distinct
+    val entries   = (allDirs ++ main.flatMap(_.classpath) ++ tests.flatMap(_.classpath)).distinct.filter(Files.exists(_))
     val version   = main.map(_.scalaVersion).filter(_.nonEmpty).maxByOption(versionKey).getOrElse("")
-    val stamp     = classDirs.map(d => s"$d\u0000${tastyDigest(d)}")
+    val stamp     = allDirs.map(d => s"$d\u0000${tastyDigest(d)}")
     val fingerprint = (entries.map(_.toString) ++ stamp).toVector
-    SymbolIndexState.update("sbta", entries, fingerprint, version, classDirs.filter(Files.exists(_)))
+    SymbolIndexState.update("sbta", entries, fingerprint, version, classDirs.filter(Files.exists(_)), allDirs.filter(Files.exists(_)))
     if !indexed.contains(fingerprint) then
       prime()
       indexed = Some(fingerprint)
@@ -324,13 +329,13 @@ final class CodeTools(server: SbtServer, log: String => Unit, docsTools: Boolean
     val n = version.split("[.-]").iterator.take(3).map(_.toIntOption.getOrElse(0)).toVector.padTo(3, 0)
     (n(0), n(1), n(2))
 
-  def globSearch(query: String, inPackage: Option[String]): String =
+  def globSearch(query: String, inPackage: Option[String], kinds: Set[SymbolKind] = Set.empty): String =
     val wildcard = { val q = query.trim; q.isEmpty || q == "*" }
     if wildcard && inPackage.forall(_.trim.isEmpty) then
       "to list all symbols, provide `inPackage` (e.g. {\"query\":\"*\",\"inPackage\":\"com.example\"})"
     else
       val note = refreshSymbols()
-      val body = SymbolIndexState.globSearchResult(query, inPackage.map(_.trim).filter(_.nonEmpty)) match
+      val body = SymbolIndexState.globSearchResult(query, inPackage.map(_.trim).filter(_.nonEmpty), kinds = kinds) match
         case SymbolIndexState.QueryResult.Unavailable(message) => message
         case SymbolIndexState.QueryResult.Available(hits) =>
           if hits.isEmpty then CodeTools.noMatches(query, inPackage.map(_.trim).filter(_.nonEmpty), docsTools)
@@ -343,6 +348,40 @@ final class CodeTools(server: SbtServer, log: String => Unit, docsTools: Boolean
       case SymbolIndexState.QueryResult.Unavailable(message) => message
       case SymbolIndexState.QueryResult.Available(result)    => result.getOrElse(CodeTools.notFound(symbol, docsTools))
     withNote(body, note)
+
+  /**
+   * The references to a symbol in the root build's main and test code, as
+   * `path:line:column: <source line>`, grouped by file.
+   */
+  def usages(symbol: String): String =
+    val note = refreshSymbols(withTests = true)
+    val body = SymbolIndexState.usagesResult(symbol.trim) match
+      case SymbolIndexState.QueryResult.Unavailable(message) => message
+      case SymbolIndexState.QueryResult.Available(None)      => CodeTools.notFound(symbol, docsTools)
+      case SymbolIndexState.QueryResult.Available(Some(Nil)) =>
+        s"no usages of ${symbol.trim} in this build's main or test code. ${CodeTools.UsagesCover}"
+      case SymbolIndexState.QueryResult.Available(Some(usages)) =>
+        val files = usages.map(_.path).distinct.size
+        val shown = usages.take(CodeTools.MaxUsages)
+        val lines = shown.groupBy(_.path).toList.sortBy(_._1).flatMap { (path, inFile) =>
+          val (shownPath, text) = sourceLines(path)
+          inFile.map { u =>
+            val at = s"$shownPath:${u.line}:${u.column}"
+            text.lift(u.line - 1).fold(at)(line => s"$at: ${line.trim}")
+          }
+        }
+        val more = Option.when(usages.size > shown.size)(s"(${usages.size - shown.size} more not shown)")
+        (s"${usages.size} usage${if usages.size == 1 then "" else "s"} of ${symbol.trim} in $files file${if files == 1 then "" else "s"}:" ::
+          lines ++ more.toList).mkString("\n")
+    withNote(body, note)
+
+  /** A source path as compiled (relative to the build root, or absolute): as shown, and its lines (none if unreadable). */
+  private def sourceLines(path: String): (String, Vector[String]) =
+    try
+      val p = root.resolve(path).toAbsolutePath.normalize
+      val shown = if p.startsWith(root) then root.relativize(p).toString else path
+      (shown, if Files.isRegularFile(p) then Files.readAllLines(p, StandardCharsets.UTF_8).asScala.toVector else Vector.empty)
+    catch case NonFatal(_) => (path, Vector.empty)
 
   def location(symbol: String): String =
     val note = refreshSymbols()
@@ -381,6 +420,14 @@ object CodeTools:
       " For a dependency's sources: `symbol_to_artifact` finds the artifact of a class, then `list_source_files` " +
         "and `get_source_file` read them."
     else ""
+
+  /** At most this many usages are listed (all are counted). */
+  val MaxUsages = 500
+
+  /** What `get-usages` can't see, for an answer with none. */
+  val UsagesCover: String =
+    "Usages are read from the compiled TASTy of the root build's main and test sources, which doesn't " +
+      "record calls to `inline` methods; a file's top-level imports aren't read."
 
   def notFound(symbol: String, docsTools: Boolean = false): String =
     s"symbol not found: $symbol. $Naming `glob-search` finds names.${docsHint(docsTools)}"

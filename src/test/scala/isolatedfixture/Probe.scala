@@ -1,6 +1,6 @@
 package isolatedfixture
 
-class Probe:
+open class Probe:
   def ping: String = "pong"
   def each[A](f: A => Unit)(using codec: Codec[A]): (A, Int) = ???
 

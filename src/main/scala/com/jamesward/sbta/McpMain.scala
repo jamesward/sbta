@@ -138,7 +138,7 @@ object McpMain:
       // The tools that run sbt commands, which can take minutes: a slow call becomes an MCP task.
       val sbtCommands = (List(sbtTaskTool(tools), listTasksTool(tools)) ++ BuildTools.all(tools.run)).map(BuildTools.asTask(_))
       val handlers =
-        sbtCommands ++ List(globSearchTool(code), inspectTool(code), locationTool(code), checkTool(code), updateTool(updates))
+        sbtCommands ++ List(globSearchTool(code), inspectTool(code), locationTool(code), usagesTool(code), checkTool(code), updateTool(updates))
       val withBuildTools = handlers.map(updates.withNote).foldLeft(core)(_.tool(_))
       docsUrl match
         case Some(url) => withBuildTools.toolSource(updates.withNote(ProxyToolSource(url, log)))
@@ -162,7 +162,7 @@ object McpMain:
     "Tools for driving this Scala/sbt build through its sbt server. Structured build tools return data: " +
       "`compile`, `test`, `run`, `clean`, `publish-local`, `projects`, `test-names`, `main-classes`, " +
       "`dependencies` and `show`. `sbt-task` runs any other sbt command, and `list-tasks` lists the tasks. " +
-      "Search/inspect Scala 3 symbols read from TASTy (`glob-search`, `inspect`, `symbol-location`), and `check` " +
+      "Search/inspect Scala 3 symbols read from TASTy (`glob-search`, `inspect`, `symbol-location`, `get-usages`), and `check` " +
       "Scala 3 sources quickly without compiling. Commands run on sbt's command loop " +
       "one at a time (shared with any other sbt client); cancelling a call cancels its command. " +
       "For a client that supports MCP tasks, an sbt command still running after 10 s continues as a task, " +
@@ -260,6 +260,8 @@ object McpMain:
       @fieldNameAliases("pattern")
       query: String,
       @description("Restrict to a package, e.g. `com.example` (recommended).") inPackage: Option[String] = None,
+      @description("Only symbols of these kinds. Default: every kind but `package` (packages are found only when asked for).")
+      kinds: Option[List[SymbolKind]] = None,
   )
   object GlobSearchArgs { given Schema[GlobSearchArgs] = DeriveSchema.gen[GlobSearchArgs] }
 
@@ -282,11 +284,12 @@ object McpMain:
           "{\"query\":\"*\",\"inPackage\":\"com.dependency\"}; `inspect` reads any of their classes, objects or " +
           "packages by name. Set `inPackage` to restrict to a package; `query`=\"*\" (or empty) with `inPackage` LISTS " +
           "ALL symbols in it, e.g. {\"query\":\"*\",\"inPackage\":\"com.example\"}. Returns each match's kind and " +
-          "fully-qualified name. The project is compiled first (unless sbt is busy) so new symbols appear."
+          "fully-qualified name. `kinds` restricts the kinds, e.g. {\"query\":\"*Client*\",\"kinds\":[\"class\",\"trait\"]}. " +
+          "The project is compiled first (unless sbt is busy) so new symbols appear."
       )
       .annotations(readOnly = OptBool.True)
       .handle[Any, Throwable, GlobSearchArgs, String] { (args: GlobSearchArgs) =>
-        ZIO.attemptBlockingInterrupt(code.globSearch(args.query, args.inPackage))
+        ZIO.attemptBlockingInterrupt(code.globSearch(args.query, args.inPackage, args.kinds.toList.flatten.toSet))
       }
 
   private def inspectTool(code: CodeTools): McpToolHandler =
@@ -301,6 +304,23 @@ object McpMain:
       .annotations(readOnly = OptBool.True)
       .handle[Any, Throwable, SymbolArgs, String] { (args: SymbolArgs) =>
         ZIO.attemptBlockingInterrupt(code.inspect(args.symbol))
+      }
+
+  private def usagesTool(code: CodeTools): McpToolHandler =
+    McpTool("get-usages")
+      .description(
+        "Find every reference to a Scala 3 symbol in this build's main and test code, read from the compiled TASTy: " +
+          "calls and values, objects (`Foo(…)` and its patterns too), types written in the source, imports inside a " +
+          "class or object, and calls through an override. Name it as for `inspect`: a class, trait or object with its companion " +
+          "(`Foo$` for the companion alone), a type, or a member with all its overloads " +
+          "(`com.example.Service.run`, or a top-level `com.example.helper`). Use it before renaming or changing a " +
+          "signature, instead of text search. Returns `path:line:column: <source line>` per usage. Not found: calls " +
+          "to `inline` methods (TASTy records only their expansion) and a file's top-level imports. The main and " +
+          "test sources are compiled first (unless sbt is busy)."
+      )
+      .annotations(readOnly = OptBool.True)
+      .handle[Any, Throwable, SymbolArgs, String] { (args: SymbolArgs) =>
+        ZIO.attemptBlockingInterrupt(code.usages(args.symbol))
       }
 
   private def locationTool(code: CodeTools): McpToolHandler =
