@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 set +e
-declare builtin_sbt_version="1.12.0"
+declare builtin_sbt_version="2.1.1"
 # sbta: this build's own sbta jar, relative to this script (written by `sbtaInstall`).
 # Until it exists, this script is plain sbt and runs sbt's launcher, and `--mcp` runs
 # sbta from this build's classes (the classpath `sbtaDevClasspath` writes).
@@ -20,7 +20,7 @@ declare -a shutdownall
 declare -a original_args
 declare java_cmd=java
 declare java_version
-declare init_sbt_version=2.1.1
+declare init_sbt_version=2.1.2
 declare sbt_default_mem=1024
 declare -r default_sbt_opts=""
 declare -r default_java_opts="-Dfile.encoding=UTF-8"
@@ -31,7 +31,7 @@ declare use_sbtn=
 declare use_jvm_client=
 declare no_server=
 declare sbtn_command="$SBTN_CMD"
-declare sbtn_version="2.1.1"
+declare sbtn_version="2.1.2"
 declare use_colors=1
 declare is_this_dir_sbt=""
 declare hide_jdk_warnings=1
@@ -903,7 +903,11 @@ appendSbtoptsFromFile() {
   local file="$1"
   [[ ! -f "$file" ]] && return
   while IFS= read -r line || [[ -n "$line" ]]; do
-    line=$(printf '%s' "$line" | sed $'/^\#/d;s/[[:space:]]\{1,\}#.*//;s/\r$//')
+    # Strip comments and a trailing \r in bash: a sed per line (49 for the
+    # default conf/sbtopts) takes longer than running sbtn itself.
+    [[ "$line" == \#* ]] && continue
+    [[ "$line" =~ [[:space:]]+#.* ]] && line="${line%"${BASH_REMATCH[0]}"}"
+    line="${line%$'\r'}"
     [[ -z "$line" ]] && continue
     while IFS= read -r token; do
       [[ -n "$token" ]] && sbt_file_opts+=("$token")
@@ -984,9 +988,10 @@ isRunClient() {
 }
 
 runClient() {
-  # sbtn is only built against glibc, so it can't run on musl-based Linux such as Alpine.
+  # sbtn for aarch64 Linux is only built against glibc, so it can't run on musl-based
+  # Linux such as Alpine (x86_64 sbtn is static and runs there).
   # There, use the JVM client unless SBTN_CMD names an sbtn to run.
-  if [[ "$OSTYPE" == "linux-musl"* ]] && [[ "$sbtn_command" == "" ]]; then
+  if [[ "$OSTYPE" == "linux-musl"* ]] && [[ "$(uname -m)" != "x86_64" ]] && [[ "$sbtn_command" == "" ]]; then
     use_jvm_client="1"
   fi
   if [[ "$use_jvm_client" != "1" ]]; then
