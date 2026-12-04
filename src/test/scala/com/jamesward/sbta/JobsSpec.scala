@@ -41,7 +41,9 @@ object JobsSpec extends ZIOSpecDefault:
           listed == List(job.id),
           job.output.contains("starting on port 8080"),
           job.output.contains("listening (MODE=dev)"),
-          shown.startsWith(s"output (jobs/${job.id}-Waiting.log, 2 lines):"),
+          // Not a line count: the JVM adds `Picked up JAVA_TOOL_OPTIONS: …` lines when those are set.
+          shown.startsWith(s"output (jobs/${job.id}-Waiting.log, "),
+          shown.endsWith("listening (MODE=dev)"),
           !job.process.isAlive,
           after.isEmpty,
         )
