@@ -272,12 +272,16 @@ object SbtaSpec extends ZIOSpecDefault:
         val (socket, seen) = fakeSbt(dir)
         writeActive(dir, socket)
         val server = SbtServer(dir, StartMode.Never, _ => ())
-        val refused   = scala.util.Try(server.withEnvironment(Map("SBTA_SPEC_UNSET_VAR" -> Some("1"))))
+        val refused = scala.util.Try(server.withEnvironment(Map("SBTA_SPEC_UNSET_VAR" -> Some("1"))))
+        // Read before the directory is deleted (assertTrue evaluates lazily).
+        val running   = server.socket().isDefined
+        val unchanged = server.withEnvironment(Map("PATH" -> Option(java.lang.System.getenv("PATH"))))
+        val execs     = seen.contains("sbt/exec")
         assertTrue(
           refused.failed.toOption.exists(_.getMessage.contains("--start=never")),
-          !seen.contains("sbt/exec"), // no `shutdown`
-          server.socket().isDefined,
-          server.withEnvironment(Map("PATH" -> Option(java.lang.System.getenv("PATH")))).isEmpty, // nothing to change
+          !execs, // no `shutdown`
+          running,
+          unchanged.isEmpty, // nothing to change
         )
       }
     },
