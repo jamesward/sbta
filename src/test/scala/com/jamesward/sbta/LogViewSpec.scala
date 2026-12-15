@@ -40,18 +40,24 @@ object LogViewSpec extends ZIOSpecDefault:
         LogView.filter(Some("  ")) == Right(None),
       )
     },
-    test("the whole output is saved, named relative to the build root, and only the newest logs are kept") {
+    test("the whole output is saved, named relative to the build root, and logs are kept for a day or as the newest") {
       ZIO.attempt {
         val root    = Files.createTempDirectory("sbta-logs")
         val runtime = root.resolve("project/target/sbta")
         val views   = (1 to LogView.Kept + 5).map(i => LogView.of(runtime, root, s"testOnly Foo$i", output, None))
         val last    = views.last
-        val logs    = Files.list(runtime.resolve("logs")).count()
+        def logs()  = Files.list(runtime.resolve("logs")).count()
+        val recent  = logs()
+        // A day later, only the newest are kept.
+        val dayAgo  = java.nio.file.attribute.FileTime.fromMillis(java.lang.System.currentTimeMillis() - LogView.KeptFor.toMillis - 60_000)
+        Files.list(runtime.resolve("logs")).forEach(f => Files.setLastModifiedTime(f, dayAgo))
+        LogView.of(runtime, root, "compile", output, None)
         assertTrue(
+          recent == LogView.Kept + 5L,
+          logs() == LogView.Kept.toLong,
           last.file.exists(f => f.startsWith("project/target/sbta/logs/") && f.endsWith("-testOnly-Foo35.log")),
           last.file.map(f => Files.readString(root.resolve(f))).contains(output),
           last.lines == output.linesIterator.size,
-          logs == LogView.Kept.toLong,
         )
       }
     },

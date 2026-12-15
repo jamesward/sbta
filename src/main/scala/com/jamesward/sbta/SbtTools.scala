@@ -44,7 +44,7 @@ final class SbtTools(server: SbtServer, log: String => Unit, jobs: Jobs):
               else filter.fold("")(_ => "no lines match `logFilter`")
             else (if view.truncated || r.outputTruncated then "…\n" else "") + view.text
           val where = view.file.fold("")(f => s"\n(full output: $f, ${view.lines} lines${if filter.isEmpty then "; `logFilter` selects lines" else ""})")
-          val noted = notes.map(n => s"(note: $n)\n").mkString
+          val noted = (notes ++ SbtTools.reloadNote(r)).map(n => s"(note: $n)\n").mkString
           s"$status\n(elapsed ${r.elapsedMs} ms)\n$noted$shown$where"
         }
 
@@ -153,6 +153,7 @@ final class SbtTools(server: SbtServer, log: String => Unit, jobs: Jobs):
   private def actionJson(r: ExecResult, extra: (String, Json)*)(using options: CallOptions): Json.Obj =
     val view     = LogView.of(server.runtimeDir, rootBuild, r.commandLine, r.output, options.logFilter)
     val problems = r.diagnostics.take(MaxProblems)
+    val notes    = options.notes ++ SbtTools.reloadNote(r)
     Json.Obj(
       (Seq[(String, Json)](
         "command"      -> Json.Str(r.commandLine),
@@ -165,7 +166,7 @@ final class SbtTools(server: SbtServer, log: String => Unit, jobs: Jobs):
         "logTruncated" -> Json.Bool(view.truncated || r.outputTruncated),
         "logLines"     -> Json.Num(view.lines),
       ) ++ view.file.map(f => "logFile" -> Json.Str(f)) ++ r.error.map(e => "error" -> Json.Str(e)) ++
-        Option.when(options.notes.nonEmpty)("note" -> Json.Str(options.notes.mkString("; "))) ++ extra)*
+        Option.when(notes.nonEmpty)("note" -> Json.Str(notes.mkString("; "))) ++ extra)*
     )
 
   private def problemJson(d: Diagnostic): Json =
@@ -203,6 +204,9 @@ final class SbtTools(server: SbtServer, log: String => Unit, jobs: Jobs):
         r,
         "summary"     -> summary,
         "failures"    -> Json.Arr(failures.map(_.toJson)*),
+        "skipped"     -> Json.Arr(reports.cases.filter(_.status == "skipped").take(MaxProblems).map { c =>
+          Json.Obj("suite" -> Json.Str(c.suite), "test" -> Json.Str(c.test))
+        }*),
         "suiteErrors" -> Json.Arr(),
       ).toJson
     }
@@ -690,6 +694,13 @@ final class SbtTools(server: SbtServer, log: String => Unit, jobs: Jobs):
 final case class CallOptions(logFilter: Option[java.util.regex.Pattern], notes: List[String] = Nil)
 
 object SbtTools:
+
+  /** Said on a result whose command ran after the build was reloaded (its output may not show the reload). */
+  def reloadNote(r: ExecResult): Option[String] =
+    Option.when(r.reloadedBuild)(
+      "the build files changed since sbt last loaded them: the build was reloaded before the command (on sbt 2, " +
+        "when it sets `onChangedBuildSource := ReloadOnSourceChanges`; otherwise run `reload` with sbt-task)"
+    )
 
   /**
    * A call's `environment`, as [[BuildTools]] passes it: `systemProperties` and `env` as

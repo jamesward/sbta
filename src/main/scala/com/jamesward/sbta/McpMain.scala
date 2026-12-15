@@ -84,6 +84,11 @@ object McpMain:
         case Right(cs) =>
           try
             Setup.run(base, cs).foreach(line => println(s"sbta: $line"))
+            if cs.contains(Setup.Client.Claude) then
+              println(
+                s"sbta: .claude/settings.json's `enabledMcpjsonServers` entry has Claude Code start `${Setup.ServerName}` " +
+                  "without asking; remove it to be asked"
+              )
             println(
               s"""sbta: the MCP server `${Setup.ServerName}` runs `./sbta --mcp`; restart or reconnect the MCP client to load it.
                  |sbta: add this to the project's AGENTS.md (create it if missing; merge with an existing section of the same name):
@@ -387,7 +392,9 @@ object McpMain:
           "pattern-match exhaustivity, unused/deprecation warnings) with the module's classpath and scalacOptions, " +
           "stopping before bytecode generation. Use it after each edit; run `compile`/`test` before finishing. " +
           "Sources of the module changed since its last compile are checked along with the files; `scope`: \"module\" " +
-          "re-checks every source of the module (after changing an API). Other modules are seen as of their last " +
+          "re-checks every source of the files' module and configuration (after changing an API): main and test " +
+          "sources are separate (a check of main sources doesn't check the tests that call them: check a test file " +
+          "with \"module\" too). Other modules, and main sources from a test check, are seen as of their last " +
           "compile. Returns `[ok]`/`[error]`, counts, and diagnostics as `path:line:column: severity: message`."
       )
       .annotations(readOnly = OptBool.True)

@@ -62,6 +62,7 @@ object ModuleCheck {
       config: ModuleConfig,
       requested: List[Path],
       changedSiblings: List[Path],
+      moduleSources: Option[Int],
       diagnostics: List[IsolatedCheck.Diagnostic],
       fatalWarnings: Boolean,
       compilerVersion: String,
@@ -112,6 +113,7 @@ object ModuleCheck {
       config = config,
       requested = requested,
       changedSiblings = if (scope == Scope.Files) siblings else Nil,
+      moduleSources = Option.when(scope == Scope.Module)(units.size),
       diagnostics = diagnostics,
       fatalWarnings = isFatalWarnings(config.scalacOptions),
       compilerVersion = session.compilerVersion,
@@ -194,10 +196,13 @@ object ModuleCheck {
     val timing        = s"elapsed: ${result.totalMillis} ms (compiler ${result.compilerMillis} ms, $compilerState)"
     val checked = {
       val files = result.requested.map(rel).mkString(", ")
-      if (result.changedSiblings.isEmpty) s"checked: $files"
-      else
-        s"checked: $files (+ ${count(result.changedSiblings.size, "changed source")} since last compile: " +
-          s"${result.changedSiblings.map(rel).mkString(", ")})"
+      result.moduleSources match {
+        case Some(n) => s"checked: $files (module scope: all ${count(n, "source")} of ${result.config.label})"
+        case None if result.changedSiblings.isEmpty => s"checked: $files"
+        case None =>
+          s"checked: $files (+ ${count(result.changedSiblings.size, "changed source")} since last compile: " +
+            s"${result.changedSiblings.map(rel).mkString(", ")})"
+      }
     }
     val body = result.diagnostics.map { d =>
       val location = d.path match {
