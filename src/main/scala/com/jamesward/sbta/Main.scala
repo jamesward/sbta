@@ -14,7 +14,11 @@ import scala.util.control.NonFatal
  *                             release's (or <version>'s); see [[Updates]]
  *
  * MCP options:
- *   --project-dir=<dir>       the build's root directory (default: the current directory)
+ *   --project-dir=<dir>       the build's root directory (default: the current directory);
+ *                             the scripts run sbta there, with its .sbtopts and .jvmopts
+ *   --setup <clients>         write the MCP config of kiro, claude and/or cursor, then exit
+ *   --setup print             print an MCP config for this build that works from any
+ *                             directory (the script's path, --project-dir), changing no file
  *   --start=eager|lazy|never  start sbt right away (default), on the first call that
  *                             needs it, or never (only use an sbt started some other way)
  *   --docs-url=<url>|none     the MCP server whose documentation tools are proxied

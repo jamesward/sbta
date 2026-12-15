@@ -65,6 +65,8 @@ private[sbta] object IsolatedCheck:
         "-d",
         outputDirectory.toString,
         s"-Ystop-before:$stopBefore",
+        // Plain messages: the compiler colors them when it thinks it has a terminal.
+        "-color:never",
       )).toArray
       val paths    = sources.map(_._1.toAbsolutePath.normalize.toString).toArray
       val contents = sources.map(_._2).toArray
@@ -117,7 +119,7 @@ private[sbta] object IsolatedCheck:
       "-d", "-classpath", "-cp", "--class-path", "-semanticdb-target", "-coverage-out",
       "-Ypickle-write", "-Yearly-tasty-output", "-Ystop-before", "-Ystop-after",
     )
-    val dropped = Set("-rewrite", "-Xsemanticdb", "-Ysemanticdb", "-Ybest-effort", "-Ywith-best-effort-tasty")
+    val dropped = Set("-color", "-rewrite", "-Xsemanticdb", "-Ysemanticdb", "-Ybest-effort", "-Ywith-best-effort-tasty")
     val result = List.newBuilder[String]
     val it     = options.iterator
     while it.hasNext do
@@ -144,8 +146,8 @@ private[sbta] object IsolatedCheck:
           path,
           fields(3).toIntOption.map(_ + 1).getOrElse(0),
           fields(4).toIntOption.getOrElse(0),
-          fields(5),
-          fields.drop(6).mkString("\u0000"),
+          Text.stripAnsi(fields(5)),
+          Text.stripAnsi(fields.drop(6).mkString("\u0000")),
         )
       )
 

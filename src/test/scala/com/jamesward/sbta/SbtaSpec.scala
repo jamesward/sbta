@@ -92,6 +92,12 @@ object SbtaSpec extends ZIOSpecDefault:
                 case "fail" => write(out, s"""{"jsonrpc":"2.0","id":$id,"error":{"code":-32603,"message":"(Compile / compile) Compilation failed"}}""")
                 // What sbt answers for a command that failed (a parse error, a failed task).
                 case "fail-quietly" => write(out, s"""{"jsonrpc":"2.0","id":$id,"error":{"code":-33000,"message":""}}""")
+                // scalac under -Werror: an error with no position, which BSP doesn't report.
+                case "fail-werror" =>
+                  val lines = "[error] No warnings can be incurred under -Werror (or -Xfatal-warnings)\n[error] one error found\n"
+                    .getBytes(StandardCharsets.UTF_8).map(_.toInt).mkString(",")
+                  write(out, s"""{"jsonrpc":"2.0","method":"sbt/systemOut","params":[$lines]}""")
+                  write(out, s"""{"jsonrpc":"2.0","id":$id,"error":{"code":-33000,"message":""}}""")
                 case "fail-tests" =>
                   val summary = "[error] (Test / testFull) sbt.TestsFailedException: Tests unsuccessful\n"
                     .getBytes(StandardCharsets.UTF_8).map(_.toInt).mkString(",")
@@ -247,6 +253,36 @@ object SbtaSpec extends ZIOSpecDefault:
           val r = s.exec("fail")
           assertTrue(!r.success, r.error.contains("(Compile / compile) Compilation failed"))
         finally s.close()
+      }
+    },
+    test("a compile that fails under -Werror counts the failure as an error with no position") {
+      withBuild { dir =>
+        val (socket, _) = fakeSbt(dir)
+        val s = session(dir, socket)
+        try
+          val failed = s.exec("fail-werror")
+          val ok     = s.exec("compile")
+          val fatal  = Diagnostic("error", None, None, None, "No warnings can be incurred under -Werror (or -Xfatal-warnings)")
+          assertTrue(!failed.success, failed.diagnostics.contains(fatal), !ok.diagnostics.contains(fatal))
+        finally s.close()
+      }
+    },
+    test("with --start=never, an environment change that needs a restart is refused before sbt is shut down") {
+      withBuild { dir =>
+        val (socket, seen) = fakeSbt(dir)
+        writeActive(dir, socket)
+        val server = SbtServer(dir, StartMode.Never, _ => ())
+        val refused = scala.util.Try(server.withEnvironment(Map("SBTA_SPEC_UNSET_VAR" -> Some("1"))))
+        // Read before the directory is deleted (assertTrue evaluates lazily).
+        val running   = server.socket().isDefined
+        val unchanged = server.withEnvironment(Map("PATH" -> Option(java.lang.System.getenv("PATH"))))
+        val execs     = seen.contains("sbt/exec")
+        assertTrue(
+          refused.failed.toOption.exists(_.getMessage.contains("--start=never")),
+          !execs, // no `shutdown`
+          running,
+          unchanged.isEmpty, // nothing to change
+        )
       }
     },
     test("a failed build load: sbt's retry/quit prompt is answered with (i)gnore, and the command fails with the load error") {
@@ -420,6 +456,23 @@ object SbtaSpec extends ZIOSpecDefault:
       val base     = Path.of(sys.props("sbta.base"))
       def same(name: String) = Files.mismatch(expected.resolve(name), base.resolve(name)) == -1L
       assertTrue(same("sbta"), same("sbta.bat"))
+    },
+    test("--setup print: a config that starts this build's server from any directory, changing no file") {
+      withBuild { dir =>
+        val text   = Setup.printed(dir, Some("/opt/sbta/sbta"))
+        val server = text.fromJson[Json].toOption.flatMap(j => field(j, "mcpServers")).flatMap(s => field(s, "sbta"))
+        val bare   = Setup.printed(dir, None)
+        val files  = Files.list(dir).count()
+        assertTrue(
+          server.flatMap(s => field(s, "command")).contains(Json.Str("/opt/sbta/sbta")),
+          server.flatMap(s => field(s, "args")).contains(
+            Json.Arr(Json.Str("--mcp"), Json.Str(s"--project-dir=${dir.toAbsolutePath.normalize}"))
+          ),
+          server.flatMap(s => field(s, "timeout")).contains(Json.Num(1800000)),
+          bare.contains("\"./sbta\""),
+          files == 0L,
+        )
+      }
     },
     test("--setup adds the sbta server to each client's config, keeping what's there, and is idempotent") {
       withBuild { dir =>

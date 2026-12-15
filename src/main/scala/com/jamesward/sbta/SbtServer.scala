@@ -56,10 +56,17 @@ final class SbtServer(val base: Path, start: StartMode, val log: String => Unit)
       val known   = startedWith.filter((stamp, _) => activeStamp().contains(stamp)).map(_._2)
       def current(key: String): Option[String] = known.flatMap(_.get(key)).getOrElse(Option(System.getenv(key)))
       val missing = wanted.filterNot((key, value) => current(key) == value)
+      val running = socket().isDefined
+      val what    = missing.toList.sortBy(_._1).map((k, v) => v.fold(s"$k unset")(_ => s"$k set")).mkString(", ")
+      // Refused before anything stops: sbta couldn't start the server again.
+      if missing.nonEmpty && running && start == StartMode.Never then
+        throw IOException(
+          s"`environment` needs sbt restarted with $what, which sbta doesn't do with --start=never (it couldn't start sbt " +
+            "again). Set the environment where sbt is started, and restart it there."
+        )
       envOverrides = known.getOrElse(envOverrides) ++ wanted
-      if missing.isEmpty || socket().isEmpty then None
+      if missing.isEmpty || !running then None
       else
-        val what = missing.toList.sortBy(_._1).map((k, v) => v.fold(s"$k unset")(_ => s"$k set")).mkString(", ")
         log(s"restarting sbt for its environment ($what)")
         restart()
         Some(s"restarted sbt with $what: a JVM's environment is set when it starts (sbt keeps it for later calls)")
@@ -131,10 +138,11 @@ final class SbtServer(val base: Path, start: StartMode, val log: String => Unit)
    * this channel, makes sbt ask here instead (see [[Session]]), and leaves sbt nothing
    * to reload. sbt 1 can't report `onChangedBuildSource` without running a command
    * (which would set off its reload), so on sbt 1 changed build files are always
-   * reloaded first, also when the build only warns about them. sbt 2 is left alone.
+   * reloaded first, also when the build only warns about them. sbt 2 is left alone
+   * ([[SbtServer.Reload.BySbt]]: it reloads them for the command, out of the channel's output).
    */
-  private[sbta] def reloadFirst(commandLine: String): Boolean =
-    if SbtServer.reloads(commandLine) then false
+  private[sbta] def reloadFirst(commandLine: String): SbtServer.Reload =
+    if SbtServer.reloads(commandLine) then SbtServer.Reload.No
     else
       val current  = buildFingerprint()
       val active   = activeFile.toString + "\u0000"
@@ -148,14 +156,14 @@ final class SbtServer(val base: Path, start: StartMode, val log: String => Unit)
       }
       if baseline == current then
         loadedFingerprint = Some(current)
-        false
+        SbtServer.Reload.No
       else
         // sbt 1 can't say what `onChangedBuildSource` is without running a command (it has
         // no JSON for it), and any command would trigger its reload: reload either way.
         val sbt1 = SbtServer.sbtVersion(base).forall(_.startsWith("1."))
         if !sbt1 then loadedFingerprint = Some(current) // sbt 2 reloads from the command's channel
         else log("build files changed: reloading from sbta's channel first (sbt 1 would reload them from no channel)")
-        sbt1
+        if sbt1 then SbtServer.Reload.FromChannel else SbtServer.Reload.BySbt
 
   /** The live server's socket, or None (not running, or `active.json` is stale). */
   def socket(): Option[Path] = activeSocket().filter(SbtServer.accepts)
@@ -279,6 +287,10 @@ final class SbtServer(val base: Path, start: StartMode, val log: String => Unit)
 
 object SbtServer:
 
+  /** Whether changed build files are reloaded before a command, and by whom (see [[SbtServer.reloadFirst]]). */
+  enum Reload derives CanEqual:
+    case No, FromChannel, BySbt
+
   /** The build's sbt version, from `project/build.properties`. */
   def sbtVersion(base: Path): Option[String] =
     try
@@ -359,6 +371,8 @@ final case class ExecResult(
     outputTruncated: Boolean,
     diagnostics: List[Diagnostic],
     clientJobs: List[ClientJob],
+    /** The build files had changed, so the build was reloaded before the command (by sbta, or by sbt 2 itself). */
+    reloadedBuild: Boolean = false,
 )
 
 /**
@@ -577,18 +591,20 @@ final class Session private (server: SbtServer, log: String => Unit, statusEvery
 
   /** Run a command line, as typed at the sbt shell; blocks until sbt has run it (cancelled on interrupt). */
   def exec(commandLine: String): ExecResult =
-    if !server.reloadFirst(commandLine) then run(commandLine)
-    else
-      val reload = run("reload")
-      if !reload.success then
-        reload.copy(commandLine = commandLine, error = reload.error.map(e => s"`$commandLine` didn't run: $e"))
-      else
-        val r = run(commandLine)
-        r.copy(output = reload.output + "\n" + r.output, elapsedMs = reload.elapsedMs + r.elapsedMs)
+    server.reloadFirst(commandLine) match
+      case SbtServer.Reload.No    => run(commandLine)
+      case SbtServer.Reload.BySbt => run(commandLine).copy(reloadedBuild = true)
+      case SbtServer.Reload.FromChannel =>
+        val reload = run("reload")
+        if !reload.success then
+          reload.copy(commandLine = commandLine, error = reload.error.map(e => s"`$commandLine` didn't run: $e"))
+        else
+          val r = run(commandLine)
+          r.copy(output = reload.output + "\n" + r.output, elapsedMs = reload.elapsedMs + r.elapsedMs, reloadedBuild = true)
 
   /** A BSP request is a command on sbt 1 too: reload changed build files from this channel first (see [[SbtServer.reloadFirst]]). */
   private def reloadIfChanged(): Unit =
-    if server.reloadFirst("") then
+    if server.reloadFirst("") == SbtServer.Reload.FromChannel then
       val r = run("reload")
       if !r.success then throw RpcError(-32603, r.error.getOrElse("the build failed to load"))
 
@@ -671,7 +687,7 @@ final class Session private (server: SbtServer, log: String => Unit, statusEvery
         elapsedMs,
         text,
         truncated,
-        diagnostics.values.flatten.toList,
+        diagnostics.values.flatten.toList ++ (if failure.isDefined then Session.positionlessErrors(text) else Nil),
         clientJobs.toList,
       )
     }
@@ -832,6 +848,17 @@ object Session:
       Some(tasks.take(5).mkString("; ") + (if tasks.size > 5 then s"; and ${tasks.size - 5} more" else ""))
     // No task failed: sbt couldn't parse the command, and its first error line says why.
     else errors.map(_.trim).find(e => e.nonEmpty && !timing(e)).map(_.take(500))
+
+  private val FatalWarnings = """^\[error\] ?(No warnings can be incurred under .*)$""".r
+
+  /**
+   * Compiler errors with no position, which BSP doesn't report as diagnostics: scalac's
+   * failure under `-Werror`/`-Xfatal-warnings` ("No warnings can be incurred under
+   * -Werror"), so a compile that failed for it doesn't count no errors.
+   */
+  def positionlessErrors(output: String): List[Diagnostic] =
+    output.linesIterator.collect { case FatalWarnings(m) => m.trim }.toList.distinct
+      .map(m => Diagnostic("error", None, None, None, m))
 
   /** What sbt prints when it (re)loads the build. */
   val LoadingMarker = "loading project definition from"

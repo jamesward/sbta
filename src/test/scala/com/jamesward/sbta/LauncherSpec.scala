@@ -78,7 +78,10 @@ object LauncherSpec extends ZIOSpecDefault:
     Files.createDirectories(dir.resolve("leaf/src/main/scala"))
     Files.writeString(dir.resolve("leaf/src/main/scala/Leaf.scala"), "package leaf\nobject Leaf { def x = 1 }\n")
     Files.createDirectories(dir.resolve("app/src/main/scala"))
-    Files.writeString(dir.resolve("app/src/main/scala/App.scala"), "object App { def main(args: Array[String]): Unit = println(s\"hello ${leaf.Leaf.x} ${args.mkString}\") }\n")
+    Files.writeString(dir.resolve("app/src/main/scala/App.scala"), "object App { def greeting = \"hi\"; def main(args: Array[String]): Unit = println(s\"hello ${leaf.Leaf.x} ${args.mkString}\") }\n")
+    // A test source that calls main code: `check` of the test configuration checks them together.
+    Files.createDirectories(dir.resolve("app/src/test/scala"))
+    Files.writeString(dir.resolve("app/src/test/scala/UsesApp.scala"), "object UsesApp { def g: String = App.greeting }\n")
     Files.copy(scripts.resolve("sbta"), dir.resolve("sbta"))
     Files.copy(scripts.resolve("sbta.bat"), dir.resolve("sbta.bat"))
     dir.resolve("sbta").toFile.setExecutable(true)
@@ -157,6 +160,23 @@ object LauncherSpec extends ZIOSpecDefault:
           ran.output.contains("## Build, Test & Dev Workflow"),
         )
       },
+      test("the script's --mcp --project-dir runs in that build, not in the caller's directory, and --setup print says how to start it from anywhere") {
+        val elsewhere = Files.createTempDirectory("sbta-elsewhere")
+        // Not a build, and a .jvmopts no JVM starts with: neither may apply.
+        Files.writeString(elsewhere.resolve(".jvmopts"), "-XX:+SbtaNoSuchOption\n")
+        val relative = elsewhere.relativize(dir).toString
+        val env      = Map("SBTA_RELEASES_URL" -> repo.toUri.toString)
+        val printed  = run(elsewhere, scriptCommand(dir) ++ List("--mcp", s"--project-dir=$relative", "--setup", "print"), env = env, timeoutSeconds = 120)
+        val missing  = run(elsewhere, scriptCommand(dir) ++ List("--mcp", "--project-dir=no-such-dir", "--setup", "print"), env = env, timeoutSeconds = 60)
+        deleteRecursively(elsewhere)
+        assertTrue(
+          printed.exitCode == 0,
+          printed.output.contains(s"\"--project-dir=${dir.toAbsolutePath.normalize}\""),
+          printed.output.contains(s"\"command\" : \"${dir.resolve("sbta").toRealPath()}\""),
+          missing.exitCode != 0,
+          missing.output.contains("--project-dir=no-such-dir isn't a directory"),
+        )
+      } @@ TestAspect.ifProp("os.name")(!_.toLowerCase.contains("win")),
       test("the script's --mcp says it isn't supported on Windows (sbt's server is a named pipe there)") {
         val ran = script(dir, List("--mcp"), timeoutSeconds = 60)
         assertTrue(ran.exitCode != 0, ran.output.contains("not supported on Windows"))
@@ -238,6 +258,7 @@ object LauncherSpec extends ZIOSpecDefault:
         "test-names"      -> "{}",
         "main-classes"    -> """{"project":"app"}""",
         "check"           -> """{"files":["app/src/main/scala/App.scala"]}""",
+        "check"           -> """{"project":"app","configuration":"test"}""",
         "glob-search"     -> """{"query":"*","inPackage":"leaf"}""",
         "inspect"         -> """{"symbol":"leaf.Leaf"}""",
         "symbol-location" -> """{"symbol":"leaf.Leaf"}""",
@@ -280,11 +301,20 @@ object LauncherSpec extends ZIOSpecDefault:
                           mcp.send(s"""{"jsonrpc":"2.0","id":$id,"method":"tools/call","params":{"name":"$tool","arguments":$args}}""")
                           tool -> mcp.response(id, 300)
                         }
-                        (tools, results)
+                        // Rename a main member the tests call: checking the test configuration finds the caller.
+                        val app     = dir.resolve("app/src/main/scala/App.scala")
+                        val source  = Files.readString(app)
+                        Files.writeString(app, source.replace("def greeting", "def salutation"))
+                        val renamed =
+                          try
+                            mcp.send("""{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"check","arguments":{"project":"app","configuration":"test"}}}""")
+                            mcp.response(9, 300).map(_.toJson).getOrElse("")
+                          finally Files.writeString(app, source)
+                        (tools, results, renamed)
                       finally mcp.close()
                     }
         yield
-          val (tools, results) = result
+          val (tools, results, renamed) = result
           val broken = """NoClassDefFoundError|ClassNotFoundException|NoSuchMethod|NoSuchField|ExceptionInInitializerError""".r
           val failures = results.collect {
             case (tool, None)                                                     => s"$tool: no response"
@@ -305,6 +335,9 @@ object LauncherSpec extends ZIOSpecDefault:
             text("run-background").contains("hello 1 bg"),
             text("jobs").contains("job-1"),
             text("glob-search").contains("leaf.Leaf"),
+            text("check").contains("[ok] check app/test + app/compile"),
+            renamed.contains("[error] check app/test + app/compile"),
+            renamed.contains("app/src/test/scala/UsesApp.scala:1:"),
             // From another project of the build.
             text("get-usages").contains("app/src/main/scala/App.scala:1:"),
             fullTest.contains("app / testFull") == sbt2,

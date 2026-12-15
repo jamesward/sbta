@@ -75,7 +75,46 @@ object SbtaScripts {
     val common = Seq(
       "jps -v | grep sbt-launch | cut -f1 -d ' '" -> "jps -v | grep -E 'sbt-launch|sbta' | cut -f1 -d ' '",
       "  --client            run sbtn (native client), and start sbt server in the background\n" ->
-        "  --client            run sbtn (native client), and start sbt server in the background\n  --mcp               serve MCP over stdio for this build (sbta), starting sbt when needed\n",
+        """  --client            run sbtn (native client), and start sbt server in the background
+          |  --mcp               serve MCP over stdio for this build (sbta), starting sbt when needed
+          |    --project-dir=<dir>       the build's root (default: the current directory); sbta runs
+          |                              there, with its .sbtopts and .jvmopts (and --mem, -J<option>)
+          |    --start=eager|lazy|never  start sbt right away (default), on the first call, or never
+          |    --setup <clients>         write the MCP config of kiro, claude or cursor, then exit
+          |    --setup print             print an MCP config (this script, --project-dir), changing no file
+          |    --docs-url=<url>|none     the documentation MCP server proxied (none: off)
+          |    --no-update-notice        no "newer sbta release" note on tool results
+          |    SBTA_NO_UPDATE_CHECK=1    no daily check for a newer sbta release
+          |""".stripMargin,
+      // `--mcp --project-dir=<dir>` runs in <dir>, so its .sbtopts and .jvmopts (and its
+      // build check) apply, not the client's working directory's.
+      "original_args=(\"$@\")\n" ->
+        """# sbta: `--mcp` tells sbta where this script is (for `--setup print`), and
+          |# `--mcp --project-dir=<dir>` runs in <dir> (made absolute), so <dir>'s .sbtopts and
+          |# .jvmopts apply, and its build is checked, rather than the MCP client's working directory.
+          |sbta_mcp= sbta_project_dir=
+          |for a in "$@"; do
+          |  case "$a" in
+          |    --mcp) sbta_mcp=1 ;;
+          |    --project-dir=*) sbta_project_dir="${a#--project-dir=}" ;;
+          |  esac
+          |done
+          |[[ -n "$sbta_mcp" ]] && export SBTA_SCRIPT="$(realpathish "$0")"
+          |if [[ -n "$sbta_mcp" && -n "$sbta_project_dir" ]]; then
+          |  [[ -d "$sbta_project_dir" ]] || { echoerr "sbta: --project-dir=$sbta_project_dir isn't a directory"; exit 1; }
+          |  sbta_project_dir="$(cd "$sbta_project_dir" && pwd)"
+          |  declare -a sbta_args=()
+          |  for a in "$@"; do
+          |    case "$a" in
+          |      --project-dir=*) sbta_args+=("--project-dir=$sbta_project_dir") ;;
+          |      *) sbta_args+=("$a") ;;
+          |    esac
+          |  done
+          |  set -- "${sbta_args[@]}"
+          |  cd "$sbta_project_dir" || exit 1
+          |fi
+          |original_args=("$@")
+          |""".stripMargin,
     )
     val specific = mode match {
       case Release(version) =>

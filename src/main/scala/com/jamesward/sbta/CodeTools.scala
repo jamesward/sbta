@@ -175,10 +175,24 @@ final class CodeTools(server: SbtServer, log: String => Unit, docsTools: Boolean
 
   // ---- check ----
 
-  def check(files: List[String], content: Option[String], scope: Option[String]): String =
-    val paths = files.map(_.trim).filter(_.nonEmpty).map(f => root.resolve(f).toAbsolutePath.normalize).distinct
+  /**
+   * `check`: the `files` (with their module's sources changed since its last compile), or
+   * every source of `project`'s `configuration`. A test configuration is checked with the
+   * project's main sources, from source, so a main change that breaks the tests shows.
+   */
+  def check(files: List[String], content: Option[String], project: Option[String], configuration: Option[String]): String =
     def fail(message: String) = s"check: $message"
-    if paths.isEmpty then fail("provide at least one file in `files`")
+    val paths = files.map(_.trim).filter(_.nonEmpty).map(f => root.resolve(f).toAbsolutePath.normalize).distinct
+    project.map(_.trim).filter(_.nonEmpty) match
+      case Some(_) if paths.nonEmpty => fail("give `files`, or `project` (and `configuration`) for a whole module, not both")
+      case Some(_) if content.isDefined => fail("`content` goes with one file in `files`")
+      case Some(id) => checkModule(id, configuration.map(_.trim.toLowerCase).filter(_.nonEmpty).getOrElse("compile"))
+      case None if configuration.exists(_.trim.nonEmpty) => fail("`configuration` goes with `project`")
+      case None => checkFiles(paths, content)
+
+  private def checkFiles(paths: List[Path], content: Option[String]): String =
+    def fail(message: String) = s"check: $message"
+    if paths.isEmpty then fail("provide the files to check in `files`, or a `project` to check a whole module")
     else if content.isDefined && paths.size != 1 then fail("`content` can only be used with exactly one file")
     else
       paths.find(p => !p.toString.endsWith(".scala")).map(p => fail(s"only .scala files can be checked: $p"))
@@ -192,13 +206,52 @@ final class CodeTools(server: SbtServer, log: String => Unit, docsTools: Boolean
               fail(s"files belong to different modules (${distinct.map(_.label).mkString(", ")}); check each module separately")
             else
               val module = distinct.head
-              if !SbtaCheck.isSupportedScala(module.scalaVersion) then
-                fail(s"${module.project} uses Scala ${module.scalaVersion}; check supports Scala 3.3 and later")
-              else
+              supported(module).getOrElse {
                 val overlays = content.map(text => Map(paths.head -> text)).getOrElse(Map.empty)
-                SbtaCheck.run(moduleConfig(module, note), paths, overlays, scope, root)
+                SbtaCheck.run(moduleConfig(module, note), paths, overlays, ModuleCheck.Scope.Files, root)
+              }
           }
         }
+
+  private def checkModule(id: String, configuration: String): String =
+    def fail(message: String) = s"check: $message"
+    if configuration != "compile" && configuration != "test" then fail(s"`configuration` is `compile` or `test`, not `$configuration`")
+    else
+      val (modules, note) = model()
+      // A project of the root build by its id, or of another build as `{<build uri>}id` or by a unique id.
+      def named(m: Module) =
+        if !id.startsWith("{") then m.project == id
+        else
+          val (build, project) = id.stripPrefix("{").span(_ != '}')
+          project.drop(1) == m.project && path(build).contains(m.build)
+      val candidates = modules.filter(named)
+      val inRoot     = candidates.filter(_.build == root)
+      val ofProject  = if inRoot.nonEmpty then inRoot else candidates
+      ofProject.map(m => (m.build, m.project)).distinct match
+        case Nil => fail(s"no project `$id` (see the `projects` tool)")
+        case List(_) =>
+          def config(name: String) = ofProject.find(_.configuration.equalsIgnoreCase(name))
+          (config(configuration), config("compile")) match
+            case (None, _) => fail(s"`$id` has no $configuration configuration")
+            case (Some(module), main) =>
+              supported(module).getOrElse {
+                val base = moduleConfig(module, note)
+                val withMain = main.filter(_ => configuration == "test").fold(base) { m =>
+                  // The main sources from source: their compiled classes would hide what changed.
+                  base.copy(
+                    sources = (base.sources ++ moduleConfig(m, None).sources).distinct,
+                    classpath = base.classpath.filterNot(m.classDirectory.contains),
+                    includes = List(s"${m.project}/${m.configuration.toLowerCase}"),
+                  )
+                }
+                SbtaCheck.run(withMain, Nil, Map.empty, ModuleCheck.Scope.Module, root)
+              }
+        case _ => fail(s"`$id` names projects of several builds; use `{<build uri>}$id`")
+
+  private def supported(module: Module): Option[String] =
+    Option.unless(SbtaCheck.isSupportedScala(module.scalaVersion))(
+      s"check: ${module.project} uses Scala ${module.scalaVersion}; check supports Scala 3.3 and later"
+    )
 
   /** The module whose source directories contain `path`, by the most specific directory. */
   private def ownerOf(modules: List[Module], path: Path): Option[Module] =

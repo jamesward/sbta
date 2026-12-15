@@ -65,7 +65,8 @@ object BuildTools:
   private[sbta] final val LogFilterDoc =
     "A regular expression (Java syntax): the result's `log` shows the output lines containing a match, e.g. " +
       "`tests passed|\\[error\\]|Exception`. Default: an output of up to 60 lines whole; a longer one's warnings " +
-      "and errors and its last 30 lines. The whole output is saved to `logFile` either way."
+      "and errors and its last 30 lines. The whole output is saved to `logFile` either way, once the command ends " +
+      "(kept for a day, or as the newest 30 logs)."
 
   enum CompileConfiguration:
     case compile, test
@@ -158,7 +159,7 @@ object BuildTools:
 
   final case class Problem(
       @description("`error`, `warning` or `info`.") severity: String,
-      @description("Source file, relative to the build root when inside it.") file: Option[String],
+      @description("Source file, relative to the build root when inside it; none for an error without a position (e.g. warnings made fatal by `-Werror`).") file: Option[String],
       @description("1-based line.") line: Option[Int],
       @description("0-based column, as sbt prints it (`file:line:column`).") column: Option[Int],
       message: String,
@@ -179,7 +180,10 @@ object BuildTools:
       @description("Whether `log` is cut to its last 20000 characters, or sbt's output was.") logTruncated: Boolean,
       @description("Lines in the whole output.") logLines: Int,
       @description("The whole output, saved (relative to the build root): read or grep it for more.") logFile: Option[String],
-      @description("What sbta did first for `environment`: set system properties and reloaded, or restarted sbt.") note: Option[String],
+      @description(
+        "What happened before the command: for `environment`, sbta set system properties and reloaded, or restarted " +
+          "sbt; changed build files were reloaded."
+      ) note: Option[String],
       @description("Why the command failed, when `success` is false.") error: Option[String],
       @description("`run` only: the program's stdout and stderr lines (the last 20000 characters).") output: Option[String],
   )
@@ -196,6 +200,9 @@ object BuildTools:
       durationMs: Option[Long],
   )
   object TestFailure { given Schema[TestFailure] = DeriveSchema.gen[TestFailure] }
+
+  final case class SkippedTest(suite: String, test: String)
+  object SkippedTest { given Schema[SkippedTest] = DeriveSchema.gen[SkippedTest] }
 
   final case class SuiteError(suite: String, message: String)
   object SuiteError { given Schema[SuiteError] = DeriveSchema.gen[SuiteError] }
@@ -214,11 +221,15 @@ object BuildTools:
       @description("Whether `log` is cut to its last 20000 characters, or sbt's output was.") logTruncated: Boolean,
       @description("Lines in the whole output.") logLines: Int,
       @description("The whole output, saved (relative to the build root): read or grep it for more.") logFile: Option[String],
-      @description("What sbta did first for `environment`: set system properties and reloaded, or restarted sbt.") note: Option[String],
+      @description(
+        "What happened before the command: for `environment`, sbta set system properties and reloaded, or restarted " +
+          "sbt; changed build files were reloaded."
+      ) note: Option[String],
       @description("Why the command failed, when `success` is false.") error: Option[String],
       @description("Counts over the test cases that ran (0 total: nothing needed to run, or no tests matched).")
       summary: TestSummary,
       failures: List[TestFailure],
+      @description("The test cases counted in `skipped` (ignored or pending; at most 500).") skipped: List[SkippedTest],
       @description("Suites that failed outside a test case (e.g. a constructor or setup error).") suiteErrors: List[SuiteError],
   )
   object TestResult { given Schema[TestResult] = DeriveSchema.gen[TestResult] }
@@ -240,7 +251,10 @@ object BuildTools:
       @description("Whether `log` is cut to its last 20000 characters, or sbt's output was.") logTruncated: Boolean,
       @description("Lines in the whole output.") logLines: Int,
       @description("The whole output, saved (relative to the build root): read or grep it for more.") logFile: Option[String],
-      @description("What sbta did first for `environment`: set system properties and reloaded, or restarted sbt.") note: Option[String],
+      @description(
+        "What happened before the command: for `environment`, sbta set system properties and reloaded, or restarted " +
+          "sbt; changed build files were reloaded."
+      ) note: Option[String],
       @description("Why the command failed, when `success` is false.") error: Option[String],
       @description("Modules published to the local repository (dependency coordinates).") published: List[PublishedModule],
   )

@@ -79,6 +79,11 @@ the notices off, and `SBTA_NO_UPDATE_CHECK=1` (or `CI=true`) the check.
 }
 ```
 
+The `.claude/settings.json` entry has Claude Code start the server without asking.
+To keep sbta out of a project's files, `./sbta --mcp --setup print` prints the entry
+instead, with the script's absolute path and `--project-dir=<build root>`, so the client
+can start it from any directory (the scripts can then live outside the build).
+
 Clients start project servers in the project's root directory; elsewhere, add
 `--project-dir=<build root>`.
 
@@ -139,10 +144,14 @@ classpath aren't served. The server's instructions tell a client that declared t
 extension that the skills come over MCP, and any other client to extract them with
 `extractSkillsJars <dir>`.
 
-Options: `--project-dir=<dir>`, `--start=eager|lazy|never` (start sbt right away, on
-the first call that needs it, or never), `--docs-url=<url>|none`, `--setup <clients>`,
-`--no-update-notice`. Logs:
-`project/target/sbta/mcp.log` and `project/target/sbta/boot.log`.
+Options (also in `./sbta --help`): `--project-dir=<dir>` (the scripts then run sbta in
+`<dir>`, with its `.sbtopts` and `.jvmopts`), `--start=eager|lazy|never` (start sbt right
+away, on the first call that needs it, or never), `--docs-url=<url>|none`,
+`--setup <clients>`, `--setup print`, `--no-update-notice`. sbta's own JVM is sized like sbt's: `--mem`,
+`-J<option>`, `.jvmopts` or `JAVA_OPTS`. With `--start=never`, an `environment` that would
+need sbt restarted is refused. Logs: `project/target/sbta/mcp.log` and
+`project/target/sbta/boot.log`; each command's whole output goes to
+`project/target/sbta/logs/` when it ends, kept for a day (or as the newest 30).
 
 `--mcp` needs Unix domain sockets: not on Windows yet (sbt's server is a named pipe
 there). Everything else works on Windows with `sbta.bat`.

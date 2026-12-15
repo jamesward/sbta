@@ -28,9 +28,9 @@ object ModuleCheckSpec extends ZIOSpecDefault:
     IsolatedCheck.Diagnostic(severity, Some(7), Some(path), line, column, content, message)
 
   def spec = suite("ModuleCheckSpec")(
-    test("sanitizeOptions drops output, rewrite, semanticdb and phase options (both spellings)") {
+    test("sanitizeOptions drops output, rewrite, semanticdb, phase and color options (both spellings)") {
       val options = List(
-        "-deprecation", "-d", "/out", "-classpath", "/cp", "-Xsemanticdb", "-semanticdb-target", "/sdb",
+        "-color:always", "-deprecation", "-d", "/out", "-classpath", "/cp", "-Xsemanticdb", "-semanticdb-target", "/sdb",
         "-semanticdb-target:/sdb2", "-rewrite", "-Ystop-after:typer", "-Ypickle-write", "/p.jar",
         "-Wunused:all", "-Werror", "-Xplugin:/plugin.jar", "-source:future",
       )
@@ -46,14 +46,6 @@ object ModuleCheckSpec extends ZIOSpecDefault:
         ModuleCheck.isFatalWarnings(List("-Werror:true")),
         !ModuleCheck.isFatalWarnings(List("-Werror:false")),
         !ModuleCheck.isFatalWarnings(List("-Wunused:all")),
-      )
-    },
-    test("scope parsing defaults to files and rejects unknown scopes") {
-      assertTrue(
-        ModuleCheck.Scope.parse(None) == Right(ModuleCheck.Scope.Files),
-        ModuleCheck.Scope.parse(Some(" Module ")) == Right(ModuleCheck.Scope.Module),
-        ModuleCheck.Scope.parse(Some("files")) == Right(ModuleCheck.Scope.Files),
-        ModuleCheck.Scope.parse(Some("all")).isLeft,
       )
     },
     test("only Scala 3.3 and later is supported") {
@@ -86,6 +78,7 @@ object ModuleCheckSpec extends ZIOSpecDefault:
         config = config(Nil, None).copy(notes = List("something to know")),
         requested = List(file),
         changedSiblings = List(sibling),
+        moduleSources = None,
         diagnostics = List(diagnostic("error", file, 4, 15, "  val x: Int = \"s\"", "Found: String\nRequired: Int")),
         fatalWarnings = false,
         compilerVersion = "3.9.0",
@@ -103,13 +96,24 @@ object ModuleCheckSpec extends ZIOSpecDefault:
         text.contains("app/src/main/scala/A.scala:4:15: error [E007]: Found: String\nRequired: Int\n  " +
           "  val x: Int = \"s\"\n                 ^"),
         text.endsWith("(note: something to know)"),
+        // A whole-module check says how many sources, of which modules, it covered.
+        ModuleCheck.render(
+          result.copy(
+            config = result.config.copy(configuration = "test", includes = List("app/compile")),
+            requested = Nil, changedSiblings = Nil, moduleSources = Some(12),
+          ),
+          root,
+        ).linesIterator.toList.take(3).zipWithIndex.collect { case (l, i) if i != 1 => l } == List(
+          "[error] check app/test + app/compile (Scala 3.9.0): 1 error, 0 warnings",
+          "checked: all 12 sources of app/test + app/compile",
+        ),
       )
     },
     test("warnings alone pass, unless fatal") {
       val root = Paths.get("/r")
       val warning = diagnostic("warning", root.resolve("A.scala"), 1, 1, "x", "careful")
       def result(fatal: Boolean) = ModuleCheck.Result(
-        config(Nil, None), Nil, Nil, List(warning), fatal, "3.9.0", 1, 1, reusedCompiler = false,
+        config(Nil, None), Nil, Nil, None, List(warning), fatal, "3.9.0", 1, 1, reusedCompiler = false,
       )
       assertTrue(
         !result(fatal = false).failed,

@@ -29,8 +29,13 @@ object LogView:
   /** Lines from the end of a longer output, where sbt and test frameworks summarize. */
   val Tail = 30
 
-  /** The newest log files kept (one per command). */
-  val Kept = 30
+  /**
+   * Log files (one per command) are kept for [[KeptFor]], so a `logFile` a result names
+   * stays readable; past that only the newest [[Kept]], and never more than [[MaxKept]].
+   */
+  val Kept    = 30
+  val KeptFor = java.time.Duration.ofDays(1)
+  val MaxKept = 1000
 
   /**
    * @param text      the selected lines
@@ -85,6 +90,11 @@ object LogView:
 
   private def prune(dir: Path): Unit =
     try
-      val logs = Using.resource(Files.list(dir))(_.iterator.asScala.filter(_.getFileName.toString.endsWith(".log")).toList)
-      logs.sortBy(_.getFileName.toString).dropRight(Kept).foreach(Files.deleteIfExists)
+      val logs   = Using.resource(Files.list(dir))(_.iterator.asScala.filter(_.getFileName.toString.endsWith(".log")).toList)
+      val oldest = System.currentTimeMillis() - KeptFor.toMillis
+      def old(p: Path) = try Files.getLastModifiedTime(p).toMillis < oldest catch case NonFatal(_) => true
+      val sorted = logs.sortBy(_.getFileName.toString)
+      // Past the newest `Kept`: the old ones, and any beyond `MaxKept`.
+      val beyond = sorted.dropRight(Kept)
+      (beyond.dropRight(MaxKept - Kept) ++ beyond.takeRight(MaxKept - Kept).filter(old)).foreach(Files.deleteIfExists)
     catch case NonFatal(_) => ()
