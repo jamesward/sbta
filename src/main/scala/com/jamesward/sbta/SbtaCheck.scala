@@ -18,16 +18,16 @@ object SbtaCheck:
       case (Some(major), _)       => major > 3
       case _                      => false
 
-  /** Check `requested` files of `config`'s module and render the result for an agent (paths relative to `root`). */
+  /**
+   * Check `requested` files of `config`'s module (with `Scope.Files`), or all its sources
+   * (`Scope.Module`), and render the result for an agent (paths relative to `root`).
+   */
   def run(
       config: ModuleCheck.ModuleConfig,
       requested: List[Path],
       overlays: Map[Path, String],
-      scope: Option[String],
+      scope: ModuleCheck.Scope,
       root: Path,
   ): String =
-    ModuleCheck.Scope.parse(scope) match
-      case Left(error) => s"check: $error"
-      case Right(parsed) =>
-        try ModuleCheck.render(ModuleCheck.check(config, requested, overlays, parsed), root)
-        catch case NonFatal(e) => s"check: compiler failed: ${Option(e.getMessage).getOrElse(e.toString)}"
+    try ModuleCheck.render(ModuleCheck.check(config, requested, overlays, scope), root)
+    catch case NonFatal(e) => s"check: compiler failed: ${Option(e.getMessage).getOrElse(e.toString)}"

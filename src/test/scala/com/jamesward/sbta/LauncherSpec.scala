@@ -78,7 +78,10 @@ object LauncherSpec extends ZIOSpecDefault:
     Files.createDirectories(dir.resolve("leaf/src/main/scala"))
     Files.writeString(dir.resolve("leaf/src/main/scala/Leaf.scala"), "package leaf\nobject Leaf { def x = 1 }\n")
     Files.createDirectories(dir.resolve("app/src/main/scala"))
-    Files.writeString(dir.resolve("app/src/main/scala/App.scala"), "object App { def main(args: Array[String]): Unit = println(s\"hello ${leaf.Leaf.x} ${args.mkString}\") }\n")
+    Files.writeString(dir.resolve("app/src/main/scala/App.scala"), "object App { def greeting = \"hi\"; def main(args: Array[String]): Unit = println(s\"hello ${leaf.Leaf.x} ${args.mkString}\") }\n")
+    // A test source that calls main code: `check` of the test configuration checks them together.
+    Files.createDirectories(dir.resolve("app/src/test/scala"))
+    Files.writeString(dir.resolve("app/src/test/scala/UsesApp.scala"), "object UsesApp { def g: String = App.greeting }\n")
     Files.copy(scripts.resolve("sbta"), dir.resolve("sbta"))
     Files.copy(scripts.resolve("sbta.bat"), dir.resolve("sbta.bat"))
     dir.resolve("sbta").toFile.setExecutable(true)
@@ -255,6 +258,7 @@ object LauncherSpec extends ZIOSpecDefault:
         "test-names"      -> "{}",
         "main-classes"    -> """{"project":"app"}""",
         "check"           -> """{"files":["app/src/main/scala/App.scala"]}""",
+        "check"           -> """{"project":"app","configuration":"test"}""",
         "glob-search"     -> """{"query":"*","inPackage":"leaf"}""",
         "inspect"         -> """{"symbol":"leaf.Leaf"}""",
         "symbol-location" -> """{"symbol":"leaf.Leaf"}""",
@@ -297,11 +301,20 @@ object LauncherSpec extends ZIOSpecDefault:
                           mcp.send(s"""{"jsonrpc":"2.0","id":$id,"method":"tools/call","params":{"name":"$tool","arguments":$args}}""")
                           tool -> mcp.response(id, 300)
                         }
-                        (tools, results)
+                        // Rename a main member the tests call: checking the test configuration finds the caller.
+                        val app     = dir.resolve("app/src/main/scala/App.scala")
+                        val source  = Files.readString(app)
+                        Files.writeString(app, source.replace("def greeting", "def salutation"))
+                        val renamed =
+                          try
+                            mcp.send("""{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"check","arguments":{"project":"app","configuration":"test"}}}""")
+                            mcp.response(9, 300).map(_.toJson).getOrElse("")
+                          finally Files.writeString(app, source)
+                        (tools, results, renamed)
                       finally mcp.close()
                     }
         yield
-          val (tools, results) = result
+          val (tools, results, renamed) = result
           val broken = """NoClassDefFoundError|ClassNotFoundException|NoSuchMethod|NoSuchField|ExceptionInInitializerError""".r
           val failures = results.collect {
             case (tool, None)                                                     => s"$tool: no response"
@@ -322,6 +335,9 @@ object LauncherSpec extends ZIOSpecDefault:
             text("run-background").contains("hello 1 bg"),
             text("jobs").contains("job-1"),
             text("glob-search").contains("leaf.Leaf"),
+            text("check").contains("[ok] check app/test + app/compile"),
+            renamed.contains("[error] check app/test + app/compile"),
+            renamed.contains("app/src/test/scala/UsesApp.scala:1:"),
             // From another project of the build.
             text("get-usages").contains("app/src/main/scala/App.scala:1:"),
             fullTest.contains("app / testFull") == sbt2,

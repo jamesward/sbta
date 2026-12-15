@@ -111,8 +111,8 @@ object Setup:
        |  `sbt` or `./sbta` in a shell while the MCP tools are available; if the server is unavailable, say so and
        |  fall back to `./sbta <command>`.
        |- After editing Scala 3 sources, check them with `check` (pass the edited files: a fast type check
-       |  without compiling; `"scope":"module"` after changing an API, for main sources and then for a test
-       |  file, as each configuration is checked on its own), then run `compile` and `test` before
+       |  without compiling; after changing an API, `project` with `"configuration":"test"` checks the
+       |  whole module, its tests with the main sources they call), then run `compile` and `test` before
        |  declaring the work done.
        |- For Scala symbols use `glob-search` (find or list, `kinds` to narrow), `inspect` (members and
        |  signatures), `symbol-location` (source location), `get-symbol-source` (a definition's source) and

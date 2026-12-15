@@ -308,10 +308,21 @@ object McpMain:
   object SymbolArgs { given Schema[SymbolArgs] = DeriveSchema.gen[SymbolArgs] }
 
   final case class CheckArgs(
-      @description("Source paths, absolute or relative to the build root, all of one module (project + Compile/Test).") files: List[String],
-      @description("Unsaved content to check instead of the file on disk (exactly one file).") content: Option[String] = None,
-      @description("`files` (default): the files, plus the module's sources changed since its last compile; `module`: every source of the module.")
-      scope: Option[String] = None,
+      @description(
+        "Source paths, absolute or relative to the build root, all of one module (project + Compile/Test): checked with " +
+          "the module's sources changed since its last compile. Or leave it out and give `project`."
+      )
+      files: Option[List[String]] = None,
+      @description("Unsaved content to check instead of the file on disk (exactly one file in `files`).") content: Option[String] = None,
+      @description(
+        "Instead of `files`: check every source of this project (an id, see the `projects` tool), e.g. after changing an API."
+      )
+      project: Option[String] = None,
+      @description(
+        "With `project`: `compile` (main sources, the default) or `test` (test sources, checked with the main sources " +
+          "from source, so a main change that breaks a test shows)."
+      )
+      configuration: Option[BuildTools.CompileConfiguration] = None,
   )
   object CheckArgs { given Schema[CheckArgs] = DeriveSchema.gen[CheckArgs] }
 
@@ -395,15 +406,16 @@ object McpMain:
           "every checking phase (parser, typer, macro/inline expansion, override and abstract-member checks, " +
           "pattern-match exhaustivity, unused/deprecation warnings) with the module's classpath and scalacOptions, " +
           "stopping before bytecode generation. Use it after each edit; run `compile`/`test` before finishing. " +
-          "Sources of the module changed since its last compile are checked along with the files; `scope`: \"module\" " +
-          "re-checks every source of the files' module and configuration (after changing an API): main and test " +
-          "sources are separate (a check of main sources doesn't check the tests that call them: check a test file " +
-          "with \"module\" too). Other modules, and main sources from a test check, are seen as of their last " +
-          "compile. Returns `[ok]`/`[error]`, counts, and diagnostics as `path:line:column: severity: message`."
+          "Give `files` (the edited files: sources of their module changed since its last compile are checked along), " +
+          "or `project` and `configuration` to check a whole module, like `compile` (after changing an API, " +
+          "`configuration`: \"test\" checks the tests with the main sources they call). Other modules are seen as of " +
+          "their last compile. Returns `[ok]`/`[error]`, counts, and diagnostics as `path:line:column: severity: message`."
       )
       .annotations(readOnly = OptBool.True)
       .handle[Any, Throwable, CheckArgs, String] { (args: CheckArgs) =>
-        ZIO.attemptBlockingInterrupt(code.check(args.files, args.content, args.scope))
+        ZIO.attemptBlockingInterrupt(
+          code.check(args.files.getOrElse(Nil), args.content, args.project, args.configuration.map(_.toString))
+        )
       }
 
   /** `f` on the tools of the build `build` names; a build that can't be driven fails the call (inside [[Activity.reporting]]). */

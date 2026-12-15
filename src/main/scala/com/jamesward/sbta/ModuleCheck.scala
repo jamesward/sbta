@@ -26,6 +26,7 @@ object ModuleCheck {
    * @param sources      the module's current Scala/Java sources
    * @param recordedStamps source stamps from the last compile's Zinc analysis (None if never compiled)
    * @param currentStamp computes a source's current stamp in the same format as `recordedStamps`
+   * @param includes     other modules whose sources are in `sources` (a test check's main sources)
    */
   final case class ModuleConfig(
       projectId: String,
@@ -38,24 +39,18 @@ object ModuleCheck {
       recordedStamps: Option[Map[Path, String]],
       currentStamp: (Path, String) => Option[String],
       notes: List[String] = Nil,
+      includes: List[String] = Nil,
   ) {
     def label: String = s"$projectId/$configuration"
+    /** The label, with the modules whose sources are checked along (a test check's main sources). */
+    def fullLabel: String = label + includes.map(i => s" + $i").mkString
   }
 
   enum Scope derives CanEqual {
     /** Requested files plus module sources changed since the last compile. */
     case Files
-    /** Every source of the module (with requested content overlays). */
+    /** Every source of the module (and of the modules it `includes`). */
     case Module
-  }
-
-  object Scope {
-    def parse(value: Option[String]): Either[String, Scope] =
-      value.map(_.trim.toLowerCase).filter(_.nonEmpty) match {
-        case None | Some("files") | Some("file") => Right(Scope.Files)
-        case Some("module")                      => Right(Scope.Module)
-        case Some(other)                         => Left(s"unknown scope '$other' (expected \"files\" or \"module\")")
-      }
   }
 
   final case class Result(
@@ -190,14 +185,14 @@ object ModuleCheck {
     val fatal = if (result.fatalWarnings && warnings > 0) " (fatal: -Werror)" else ""
     val status = if (result.failed) "[error]" else "[ok]"
     val header =
-      s"$status check ${result.config.label} (Scala ${result.compilerVersion}): " +
+      s"$status check ${result.config.fullLabel} (Scala ${result.compilerVersion}): " +
         s"${count(errors, "error")}, ${count(warnings, "warning")}$fatal"
     val compilerState = if (result.reusedCompiler) "warm compiler" else "compiler loaded"
     val timing        = s"elapsed: ${result.totalMillis} ms (compiler ${result.compilerMillis} ms, $compilerState)"
     val checked = {
       val files = result.requested.map(rel).mkString(", ")
       result.moduleSources match {
-        case Some(n) => s"checked: $files (module scope: all ${count(n, "source")} of ${result.config.label})"
+        case Some(n) => s"checked: all ${count(n, "source")} of ${result.config.fullLabel}"
         case None if result.changedSiblings.isEmpty => s"checked: $files"
         case None =>
           s"checked: $files (+ ${count(result.changedSiblings.size, "changed source")} since last compile: " +
