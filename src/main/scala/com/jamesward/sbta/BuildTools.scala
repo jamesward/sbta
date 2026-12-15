@@ -65,8 +65,9 @@ object BuildTools:
   private[sbta] final val LogFilterDoc =
     "A regular expression (Java syntax): the result's `log` shows the output lines containing a match, e.g. " +
       "`tests passed|\\[error\\]|Exception`. Default: an output of up to 60 lines whole; a longer one's warnings " +
-      "and errors and its last 30 lines. The whole output is saved to `logFile` either way, once the command ends " +
-      "(kept for a day, or as the newest 30 logs)."
+      "and errors (and scripted's `+ group/test` lines) and its last 30 lines. Forked JVMs' startup notices " +
+      "(`Picked up …`, sun.misc.Unsafe and native-access `WARNING:`s, logged as `[error]`) are left out and counted. " +
+      "The whole output is saved to `logFile` either way, once the command ends (kept for a day, or as the newest 30 logs)."
 
   enum CompileConfiguration:
     case compile, test

@@ -15,7 +15,8 @@ import scala.util.control.NonFatal
  * only the lines that matter: the lines matching the caller's filter; otherwise a short
  * output whole (a `show`'s value, say), and of a longer one its warnings and errors and
  * its last lines, where sbt and test frameworks summarize. Tests' own logging, the bulk
- * of a test run's output, stays in the file.
+ * of a test run's output, stays in the file, and so do the notices every forked JVM
+ * prints as it starts (which sbt logs as `[error]`, as they're on stderr).
  */
 object LogView:
 
@@ -53,18 +54,36 @@ object LogView:
         try Right(Some(Pattern.compile(e)))
         catch case err: PatternSyntaxException => Left(s"`logFilter` is not a valid regular expression: ${err.getDescription}")
 
-  private val Notable = """^\[(warn|error)\]""".r
+  /** Warnings and errors, and scripted's result for each test (`+ group/test`, `x group/test`). */
+  private val Notable = """^\[(warn|error)\]|^\[info\] (?:\[[^\]]*\] )?\+ \S+/\S+\s*$""".r
 
-  /** The lines a result shows (see [[LogView]]). */
+  /**
+   * What a JVM prints as it starts, on stderr: the options it picked up from the
+   * environment, and the JDK's warnings about `sun.misc.Unsafe` and native access. A
+   * forked JVM (tests, `run`, scripted's sbt) prints them each time, under sbt's prefixes.
+   */
+  private val JvmNotice =
+    ("""^(?:\[[^\]]*\] )*(?:NOTE: )?(?:Picked up (?:JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS):|WARNING: (?:""" +
+      """A terminally deprecated method in sun\.misc\.Unsafe|sun\.misc\.Unsafe::|Please consider reporting this to the maintainers|""" +
+      """A restricted method in |[\w.$]+::\w+ has been called by|Use --enable-native-access|Restricted methods will be blocked))""").r
+
+  private[sbta] def isJvmNotice(line: String): Boolean = JvmNotice.findPrefixOf(line).isDefined
+
+  /** The lines a result shows (see [[LogView]]), with a first line saying how many JVM notices were left out. */
   def select(output: String, filter: Option[Pattern]): (String, Boolean) =
-    val lines = output.linesIterator.toVector
+    val (notices, lines) = output.linesIterator.toVector.partition(isJvmNotice)
     val chosen = filter match
       case Some(p) => lines.filter(l => p.matcher(l).find())
-      case None if lines.size <= ShortLines && output.length <= ShortChars => lines
+      case None if lines.size <= ShortLines && lines.map(_.length + 1).sum <= ShortChars => lines
       case None =>
-        val notable = lines.zipWithIndex.filter((l, _) => Notable.findPrefixOf(l).isDefined).map(_._2)
+        val notable = lines.zipWithIndex.filter((l, _) => Notable.findFirstIn(l).isDefined).map(_._2)
         (notable ++ lines.indices.takeRight(Tail)).distinct.sorted.map(lines)
-    Text.lastChars(chosen.mkString("\n"), MaxChars)
+    val left = Option.when(notices.nonEmpty)(
+      s"(${notices.size} JVM startup notice line${if notices.size == 1 then "" else "s"} left out: `Picked up …` and " +
+        "`WARNING:`s about sun.misc.Unsafe and native access; the log file has them)"
+    )
+    val (text, cut) = Text.lastChars(chosen.mkString("\n"), MaxChars)
+    (left.fold(text)(l => if text.isEmpty then l else s"$l\n$text"), cut)
 
   /** Save `output` under `runtimeDir/logs` for `command`, and select from it. */
   def of(runtimeDir: Path, root: Path, command: String, output: String, filter: Option[Pattern]): View =
