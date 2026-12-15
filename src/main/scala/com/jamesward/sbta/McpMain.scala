@@ -26,7 +26,7 @@ import scala.util.control.NonFatal
  */
 object McpMain:
 
-  /** `--setup <clients>` or `--setup=<clients>`, if given. */
+  /** `--setup <clients>`, `--setup=<clients>` or `--setup print` (as `Right(Nil)`), if given. */
   private def setupClients(args: List[String]): Option[Either[String, List[Setup.Client]]] =
     args.indexWhere(a => a == "--setup" || a.startsWith("--setup=")) match
       case -1 => None
@@ -35,8 +35,8 @@ object McpMain:
         val following = args.drop(i + 1).takeWhile(!_.startsWith("--"))
         val attached  = if args(i).startsWith("--setup=") then List(args(i).stripPrefix("--setup=")) else Nil
         val value     = Option((attached ++ following).mkString(",")).filter(_.nonEmpty)
-        Some(value.toRight(s"--setup needs the MCP client(s): ${Setup.Client.values.map(_.id).mkString(", ")}")
-          .flatMap(Setup.Client.parse))
+        Some(value.toRight(s"--setup needs the MCP client(s): ${Setup.Client.values.map(_.id).mkString(", ")}, or print")
+          .flatMap(v => if v.trim.equalsIgnoreCase("print") then Right(Nil) else Setup.Client.parse(v)))
 
   final case class SbtTaskArgs(
       @description("An sbt command line, as typed at the sbt shell: `reload`, `scalafmtAll`, `clean; compile`, `core / Test / console`…")
@@ -81,6 +81,10 @@ object McpMain:
         case Left(error) =>
           java.lang.System.err.println(s"sbta: $error")
           sys.exit(2)
+        case Right(Nil) =>
+          // `--setup print`: the script says where it is (SBTA_SCRIPT).
+          println(Setup.printed(base, sys.env.get("SBTA_SCRIPT").filter(_.nonEmpty)))
+          sys.exit(0)
         case Right(cs) =>
           try
             Setup.run(base, cs).foreach(line => println(s"sbta: $line"))

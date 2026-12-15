@@ -16,13 +16,15 @@ object Setup:
 
   val ServerName = "sbta"
 
+  /** How long a client waits for a call: commands can run long (a first compile, a test suite), so as long as sbta does. */
+  private val Timeout = Json.Num(1800000)
+
   /** The server entry (Kiro, Claude Code and Cursor share this shape). */
   val entry: Json.Obj = Json.Obj(
     "type"    -> Json.Str("stdio"),
     "command" -> Json.Str("./sbta"),
     "args"    -> Json.Arr(Json.Str("--mcp")),
-    // Commands can run long (a first compile, a test suite): wait as long as sbta does.
-    "timeout" -> Json.Num(1800000),
+    "timeout" -> Timeout,
   )
 
   enum Client(val id: String, val label: String, val config: String) derives CanEqual:
@@ -37,6 +39,20 @@ object Setup:
       if requested.isEmpty || unknown.nonEmpty then
         Left(s"unknown MCP client ${unknown.mkString(", ")}: expected ${values.map(_.id).mkString(", ")} (comma-separated)")
       else Right(requested.distinct.map(id => values.find(_.id == id).get))
+
+  /**
+   * `--setup print`: an MCP config for the build at `base` that works from any directory
+   * (the launcher `script`'s path, when known, and `--project-dir`), for a client
+   * configured outside the project. No file is changed.
+   */
+  def printed(base: Path, script: Option[String]): String =
+    val server = Json.Obj(
+      "type"    -> Json.Str("stdio"),
+      "command" -> Json.Str(script.getOrElse("./sbta")),
+      "args"    -> Json.Arr(Json.Str("--mcp"), Json.Str(s"--project-dir=${base.toAbsolutePath.normalize}")),
+      "timeout" -> Timeout,
+    )
+    Json.Obj("mcpServers" -> Json.Obj(ServerName -> server)).toJsonPretty
 
   /** Write the configuration for `clients` under `base`; returns what was done, one line per file. */
   def run(base: Path, clients: List[Client]): List[String] =

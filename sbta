@@ -669,6 +669,7 @@ Usage: `basename "$0"` [options]
                               there, with its .sbtopts and .jvmopts (and --mem, -J<option>)
     --start=eager|lazy|never  start sbt right away (default), on the first call, or never
     --setup <clients>         write the MCP config of kiro, claude or cursor, then exit
+    --setup print             print an MCP config (this script, --project-dir), changing no file
     --docs-url=<url>|none     the documentation MCP server proxied (none: off)
     --no-update-notice        no "newer sbta release" note on tool results
     SBTA_NO_UPDATE_CHECK=1    no daily check for a newer sbta release
@@ -1036,20 +1037,20 @@ runClient() {
   fi
 }
 
-# sbta: `--mcp --project-dir=<dir>` runs in <dir> (made absolute), so <dir>'s .sbtopts and
-# .jvmopts apply rather than those of the MCP client's working directory.
-sbtaProjectDir() {
-  local a mcp= dir=
-  for a in "$@"; do
-    case "$a" in
-      --mcp) mcp=1 ;;
-      --project-dir=*) dir="${a#--project-dir=}" ;;
-    esac
-  done
-  [[ -n "$mcp" && -n "$dir" && -d "$dir" ]] && (cd "$dir" && pwd)
-}
-sbta_project_dir="$(sbtaProjectDir "$@")"
-if [[ -n "$sbta_project_dir" ]]; then
+# sbta: `--mcp` tells sbta where this script is (for `--setup print`), and
+# `--mcp --project-dir=<dir>` runs in <dir> (made absolute), so <dir>'s .sbtopts and
+# .jvmopts apply, and its build is checked, rather than the MCP client's working directory.
+sbta_mcp= sbta_project_dir=
+for a in "$@"; do
+  case "$a" in
+    --mcp) sbta_mcp=1 ;;
+    --project-dir=*) sbta_project_dir="${a#--project-dir=}" ;;
+  esac
+done
+[[ -n "$sbta_mcp" ]] && export SBTA_SCRIPT="$(realpathish "$0")"
+if [[ -n "$sbta_mcp" && -n "$sbta_project_dir" ]]; then
+  [[ -d "$sbta_project_dir" ]] || { echoerr "sbta: --project-dir=$sbta_project_dir isn't a directory"; exit 1; }
+  sbta_project_dir="$(cd "$sbta_project_dir" && pwd)"
   declare -a sbta_args=()
   for a in "$@"; do
     case "$a" in

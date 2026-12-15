@@ -80,8 +80,9 @@ the notices off, and `SBTA_NO_UPDATE_CHECK=1` (or `CI=true`) the check.
 ```
 
 The `.claude/settings.json` entry has Claude Code start the server without asking.
-To keep sbta out of a project's files, give your client this entry yourself instead, with
-the script's path as `command` and `--project-dir=<build root>` added to `args`.
+To keep sbta out of a project's files, `./sbta --mcp --setup print` prints the entry
+instead, with the script's absolute path and `--project-dir=<build root>`, so the client
+can start it from any directory (the scripts can then live outside the build).
 
 Clients start project servers in the project's root directory; elsewhere, add
 `--project-dir=<build root>`.
@@ -146,7 +147,7 @@ extension that the skills come over MCP, and any other client to extract them wi
 Options (also in `./sbta --help`): `--project-dir=<dir>` (the scripts then run sbta in
 `<dir>`, with its `.sbtopts` and `.jvmopts`), `--start=eager|lazy|never` (start sbt right
 away, on the first call that needs it, or never), `--docs-url=<url>|none`,
-`--setup <clients>`, `--no-update-notice`. sbta's own JVM is sized like sbt's: `--mem`,
+`--setup <clients>`, `--setup print`, `--no-update-notice`. sbta's own JVM is sized like sbt's: `--mem`,
 `-J<option>`, `.jvmopts` or `JAVA_OPTS`. With `--start=never`, an `environment` that would
 need sbt restarted is refused. Logs: `project/target/sbta/mcp.log` and
 `project/target/sbta/boot.log`; each command's whole output goes to

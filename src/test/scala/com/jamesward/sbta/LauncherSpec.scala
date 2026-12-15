@@ -157,6 +157,23 @@ object LauncherSpec extends ZIOSpecDefault:
           ran.output.contains("## Build, Test & Dev Workflow"),
         )
       },
+      test("the script's --mcp --project-dir runs in that build, not in the caller's directory, and --setup print says how to start it from anywhere") {
+        val elsewhere = Files.createTempDirectory("sbta-elsewhere")
+        // Not a build, and a .jvmopts no JVM starts with: neither may apply.
+        Files.writeString(elsewhere.resolve(".jvmopts"), "-XX:+SbtaNoSuchOption\n")
+        val relative = elsewhere.relativize(dir).toString
+        val env      = Map("SBTA_RELEASES_URL" -> repo.toUri.toString)
+        val printed  = run(elsewhere, scriptCommand(dir) ++ List("--mcp", s"--project-dir=$relative", "--setup", "print"), env = env, timeoutSeconds = 120)
+        val missing  = run(elsewhere, scriptCommand(dir) ++ List("--mcp", "--project-dir=no-such-dir", "--setup", "print"), env = env, timeoutSeconds = 60)
+        deleteRecursively(elsewhere)
+        assertTrue(
+          printed.exitCode == 0,
+          printed.output.contains(s"\"--project-dir=${dir.toAbsolutePath.normalize}\""),
+          printed.output.contains(s"\"command\" : \"${dir.resolve("sbta").toRealPath()}\""),
+          missing.exitCode != 0,
+          missing.output.contains("--project-dir=no-such-dir isn't a directory"),
+        )
+      } @@ TestAspect.ifProp("os.name")(!_.toLowerCase.contains("win")),
       test("the script's --mcp says it isn't supported on Windows (sbt's server is a named pipe there)") {
         val ran = script(dir, List("--mcp"), timeoutSeconds = 60)
         assertTrue(ran.exitCode != 0, ran.output.contains("not supported on Windows"))

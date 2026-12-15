@@ -457,6 +457,23 @@ object SbtaSpec extends ZIOSpecDefault:
       def same(name: String) = Files.mismatch(expected.resolve(name), base.resolve(name)) == -1L
       assertTrue(same("sbta"), same("sbta.bat"))
     },
+    test("--setup print: a config that starts this build's server from any directory, changing no file") {
+      withBuild { dir =>
+        val text   = Setup.printed(dir, Some("/opt/sbta/sbta"))
+        val server = text.fromJson[Json].toOption.flatMap(j => field(j, "mcpServers")).flatMap(s => field(s, "sbta"))
+        val bare   = Setup.printed(dir, None)
+        val files  = Files.list(dir).count()
+        assertTrue(
+          server.flatMap(s => field(s, "command")).contains(Json.Str("/opt/sbta/sbta")),
+          server.flatMap(s => field(s, "args")).contains(
+            Json.Arr(Json.Str("--mcp"), Json.Str(s"--project-dir=${dir.toAbsolutePath.normalize}"))
+          ),
+          server.flatMap(s => field(s, "timeout")).contains(Json.Num(1800000)),
+          bare.contains("\"./sbta\""),
+          files == 0L,
+        )
+      }
+    },
     test("--setup adds the sbta server to each client's config, keeping what's there, and is idempotent") {
       withBuild { dir =>
         Files.writeString(dir.resolve(".mcp.json"), """{"mcpServers":{"other":{"command":"x"}},"extra":1}""")
