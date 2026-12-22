@@ -117,7 +117,12 @@ results show a short output whole, and a longer one's warnings, errors and last 
 lines, or the lines matching `logFilter`, a regular expression; the whole output is
 saved under `project/target/sbta/logs/`, and the result names the file. Their
 `environment` gives sbt system properties (set in its JVM, then the build reloads) and
-environment variables (sbt restarts with them), which stay for later calls.
+environment variables (sbt restarts with them), which stay for later calls. `sbt-task`
+also takes system properties at the start of its command, as `./sbta` does
+(`-Dnative=false "Test / compile; testFull"`, and `-Dkey` for the empty string): they're
+set as `environment.systemProperties` would set them, and for the same key
+`environment.systemProperties` wins. Other launcher options (`-J…`, `--mem`) are refused
+with an error, as the running sbt can't take them.
 
 Plus the [javadocs.dev](https://www.javadocs.dev/mcp) tools, proxied. Commands run on
 sbt's command loop one at a time, shared with any other sbt client; cancelling a call

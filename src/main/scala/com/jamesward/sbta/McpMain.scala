@@ -39,7 +39,12 @@ object McpMain:
           .flatMap(v => if v.trim.equalsIgnoreCase("print") then Right(Nil) else Setup.Client.parse(v)))
 
   final case class SbtTaskArgs(
-      @description("An sbt command line, as typed at the sbt shell: `reload`, `scalafmtAll`, `clean; compile`, `core / Test / console`…")
+      @description(
+        "An sbt command line, as typed at the sbt shell: `reload`, `scalafmtAll`, `clean; compile`, `core / Test / console`. " +
+          "It may start with system properties as `./sbta` takes them (`-Dnative=false \"Test / compile; testFull\"`; `-Dkey` " +
+          "is the empty string): they're set as `environment.systemProperties` would set them (it wins for a key in both). " +
+          "Other launcher options (`-J…`, `--mem`) are refused."
+      )
       command: String,
       @description(BuildTools.LogFilterDoc) logFilter: Option[String] = None,
       @description(BuildTools.EnvironmentDoc) environment: Option[BuildTools.Environment] = None,
@@ -430,7 +435,8 @@ object McpMain:
           "`tests passed|✗`), and the file holding the whole output. " +
           "It runs on sbt's command loop like a command typed at the sbt shell, after any command already running. " +
           "Prefer the structured tools (`compile`, `test`, `run`, …) where one fits. Use this for anything else, " +
-          "e.g. `reload`, `set …`, `scalafmtAll`, or chains like `clean; compile`."
+          "e.g. `reload`, `set …`, `scalafmtAll`, or chains like `clean; compile`. A command copied from `./sbta` with " +
+          "leading `-D` system properties works: they're set as `environment.systemProperties`, and the note says so."
       )
       .annotations(destructive = OptBool.True, openWorld = OptBool.True)
       .handleWithContext[Any, Throwable, SbtTaskArgs, String] { (args: SbtTaskArgs, ctx: McpToolContext) =>
