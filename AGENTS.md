@@ -45,3 +45,9 @@ works.
   without `./sbta sbtaInstall`. Restart the MCP client to pick up sbta changes.
 - The sbta jar targets Java 17 bytecode (`-release 17`): it runs in the JVM of the
   build it launches, and sbt builds run on JDK 17 and newer. Development and CI use Java 25.
+- **The build's own sbt stays at 2.1.2** (`project/build.properties`), while `SbtLaunchVersion`
+  and the runner scripts follow the latest sbt: sbt 2.1.3 and 2.1.4 fail every forked test
+  run on Windows with `Forked test process exited with code 0 before the test run completed`
+  after the tests pass ([sbt/sbt#10215](https://github.com/sbt/sbt/issues/10215)), which
+  fails `test-windows`, required for a release. Move it to the latest sbt once a release
+  fixes that issue.
