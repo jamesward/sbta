@@ -18,7 +18,7 @@ set _JAVACMD=
 set _SBT_OPTS=
 set _JAVA_OPTS=
 
-set init_sbt_version=2.1.2
+set init_sbt_version=2.1.4
 rem sbta: this build's own sbta jar, relative to this script (written by `sbtaInstall`).
 rem Until it exists, this script is plain sbt and runs sbt's launcher.
 set sbta_local_jar=target\sbta-local\sbta.jar
@@ -895,7 +895,7 @@ rem Microsoft Visual C++ 2010 SP1 Redistributable Package (x64) is required
 rem https://www.microsoft.com/en-us/download/details.aspx?id=13523
 "!_SBTNCMD!" %SBT_ARGS%
 
-goto :eof
+exit /B %ERRORLEVEL%
 
 rem for expression tries to interpret files, so simply loop over %* instead
 rem fixes dealing with quotes after = args: -Dscala.ext.dirs="C:\Users\First Last\.sbt\0.13\java9-rt-ext-adoptopenjdk_11_0_3"
