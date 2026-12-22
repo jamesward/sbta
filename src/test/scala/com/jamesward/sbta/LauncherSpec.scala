@@ -419,9 +419,11 @@ object LauncherSpec extends ZIOSpecDefault:
    * A call's `environment`: a system property reaches the build definition through a
    * reload (the server keeps running), and an environment variable through a restart,
    * after which both are in effect for later calls; the result says what was done.
+   * `sbt-task`'s leading `-D` options are system properties too (`environment` wins),
+   * and another launcher option is an error that says where it goes.
    */
   private def environmentThroughTools(dir: Path) =
-    test("`environment`: system properties by a reload, environment variables by a restart, kept for later calls") {
+    test("`environment`: system properties by a reload (also as sbt-task's -D options), environment variables by a restart, kept for later calls") {
       ZIO.attemptBlocking {
         val mcp = McpProcess.start(
           dir,
@@ -440,9 +442,13 @@ object LauncherSpec extends ZIOSpecDefault:
           val same     = call(4, """{"command":"show probeProperty","environment":{"systemProperties":{"sbta.probe":"on"}}}""")
           val env      = call(5, """{"command":"show probeEnv","environment":{"env":{"SBTA_PROBE":"set"}}}""")
           val after    = call(6, """{"command":"show probeEnv"}""")
-          (before, property, same, env, after)
+          // A command copied from `./sbta`: its -D options are taken as `environment.systemProperties`.
+          val dashD = call(7, """{"command":"-Dsbta.probe=cmd \"show probeProperty\""}""")
+          val wins  = call(8, """{"command":"-Dsbta.probe=cmd show probeProperty","environment":{"systemProperties":{"sbta.probe":"env"}}}""")
+          val jvm   = call(9, """{"command":"-J-Xmx2g show probeProperty"}""")
+          (before, property, same, env, after, dashD, wins, jvm)
         finally mcp.close()
-      }.map { case (before, property, same, env, after) =>
+      }.map { case (before, property, same, env, after, dashD, wins, jvm) =>
         assertTrue(
           before.contains("unset"),
           property.contains("reloaded the build"),
@@ -455,6 +461,14 @@ object LauncherSpec extends ZIOSpecDefault:
           after.contains("\\tset"),
           !after.contains("unset"),
           !after.contains("restarted"),
+          dashD.contains("[ok] show probeProperty"),
+          dashD.contains("took -Dsbta.probe=cmd from the command as `environment.systemProperties`"),
+          dashD.contains("reloaded the build"),
+          dashD.contains("\\tcmd"),
+          wins.contains("`environment.systemProperties` set sbta.probe instead"),
+          wins.contains("\\tenv"),
+          jvm.contains("`-J-Xmx2g` is an sbt launcher option"),
+          !jvm.contains("Not a valid command"),
         )
       }
     } @@ TestAspect.ifProp("os.name")(!_.toLowerCase.contains("win"))

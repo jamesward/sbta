@@ -26,11 +26,14 @@ final class SbtTools(server: SbtServer, log: String => Unit, jobs: Jobs):
 
   // ---- sbt-task / list-tasks (text) ----
 
-  def sbtTask(commandLine: String, logFilter: Option[String] = None, environment: Map[String, List[String]] = Map.empty): String =
-    LogView.filter(logFilter) match
-      case Left(error) => s"[error] $commandLine: $error"
-      case Right(filter) =>
-        val notes = prepare(environment)
+  /** `line`: an sbt command, after any `-D` system properties (see [[LauncherOptions]]). */
+  def sbtTask(line: String, logFilter: Option[String] = None, environment: Map[String, List[String]] = Map.empty): String =
+    LogView.filter(logFilter).flatMap(f => LauncherOptions.parse(line).map(f -> _)) match
+      case Left(error) => s"[error] $line: $error"
+      case Right((filter, parsed)) =>
+        val commandLine          = parsed.command
+        val (merged, optionNote) = LauncherOptions.withProperties(environment, parsed)
+        val notes                = optionNote.toList ++ prepare(merged)
         server.session { s =>
           val r       = s.exec(commandLine)
           val jobs    = runClientJobs(r)
