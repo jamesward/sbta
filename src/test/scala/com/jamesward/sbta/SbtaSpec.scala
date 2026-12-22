@@ -520,6 +520,7 @@ object SbtaSpec extends ZIOSpecDefault:
     updatesSuite,
     skillsSuite,
     tasksSuite,
+    launcherOptionsSuite,
     test("a project of another build (RootProject/ProjectRef) is referred to with its build") {
       val ps = List(
         (true, "file:/b/root/", "root"),
@@ -534,6 +535,51 @@ object SbtaSpec extends ZIOSpecDefault:
         SbtTools.projectRef("zio-bedrock", ps) == "{file:/b/zio-bedrock/}zio-bedrock",
         SbtTools.projectRef("dup", ps) == "dup", // ambiguous: left for sbt to report
         SbtTools.projectRef("nope", ps) == "nope",
+      )
+    },
+  )
+
+  // ---- sbt-task's launcher options ----
+
+  private def launcherOptionsSuite = suite("sbt-task's launcher options")(
+    test("leading -D options are system properties, and the rest the command, unquoted when it's one quoted word") {
+      import LauncherOptions.{ Parsed, parse }
+      assertTrue(
+        parse("""-Dnative=false "Test / compile; testFull"""") == Right(Parsed(List("native" -> "false"), "Test / compile; testFull")),
+        parse("-Dlocal -Da=b=c clean; compile") == Right(Parsed(List("local" -> "", "a" -> "b=c"), "clean; compile")),
+        parse("""-Dk="a b" '-Dq=x y' show name""") == Right(Parsed(List("k" -> "a b", "q" -> "x y"), "show name")),
+        // Quotes inside the command are sbt's: only a command that is one quoted word is unquoted.
+        parse("""-Dk=v set name := "x"""") == Right(Parsed(List("k" -> "v"), """set name := "x"""")),
+        parse("""-Dk=v "a" "b"""") == Right(Parsed(List("k" -> "v"), """"a" "b"""")),
+        // sbt's own `-` commands end the options.
+        parse("-Dk=v -warn") == Right(Parsed(List("k" -> "v"), "-warn")),
+        parse("--error") == Right(Parsed(Nil, "--error")),
+        // A line without options is the command as given.
+        parse(""" "clean; compile" """) == Right(Parsed(Nil, """ "clean; compile" """)),
+      )
+    },
+    test("other launcher options, an empty -D, a missing command or an unclosed quote are errors that say what to do") {
+      val jvm = LauncherOptions.parse("-J-Xmx2g compile")
+      assertTrue(
+        jvm.left.exists(e => e.contains("`-J-Xmx2g` is an sbt launcher option") && e.contains("environment.systemProperties")),
+        LauncherOptions.parse("-Dk=v --mem 2048 compile").left.exists(_.contains("`--mem`")),
+        LauncherOptions.parse("-D=v compile").left.exists(_.contains("names no system property")),
+        LauncherOptions.parse("-Dk=v  ").left.exists(_.contains("no sbt command")),
+        LauncherOptions.parse("""-Dk="v compile""").left.exists(_.contains("unclosed")),
+      )
+    },
+    test("the command's properties join `environment`, whose systemProperties win, and the note says what was taken") {
+      val parsed = LauncherOptions.Parsed(List("native" -> "false", "local" -> ""), "testFull")
+      val environment = Map("systemProperties" -> List("native=true"), "env" -> List("A=b"))
+      val (merged, note) = LauncherOptions.withProperties(environment, parsed)
+      val (properties, env) = SbtTools.environment(merged)
+      assertTrue(
+        properties == Map("native" -> "true", "local" -> ""),
+        env == Map("A" -> Some("b")),
+        note.exists(_.contains("took -Dnative=false -Dlocal from the command as `environment.systemProperties`")),
+        note.exists(_.contains("`environment.systemProperties` set native instead")),
+        note.exists(_.contains("ran `testFull`")),
+        LauncherOptions.withProperties(environment, LauncherOptions.Parsed(Nil, "testFull")) == (environment, None),
       )
     },
   )
