@@ -3,8 +3,14 @@
     "sbta": {
       "type": "stdio",
       "command": "./sbta",
-      "args": ["--mcp"],
+      "args": [
+        "--mcp"
+      ],
       "timeout": 1800000
+    },
+    "skills": {
+      "type": "http",
+      "url": "https://www.skillsjars.com/mcp?skill=com.jamesward:skills"
     }
   }
 }
