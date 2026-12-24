@@ -10,7 +10,7 @@ ThisBuild / licenses     := List("Apache-2.0" -> uri("https://www.apache.org/lic
 ThisBuild / developers   := List(Developer("jamesward", "James Ward", "james@jamesward.com", uri("https://jamesward.com")))
 ThisBuild / versionScheme := Some("semver-spec")
 
-val zioVersion = "2.1.27"
+val zioVersion = "2.1.28"
 
 // The sbt launcher sbta runs in-process for everything but `--mcp`, embedded as a jar
 // (it bundles its own Scala 2.12 classes, so it can't be merged into sbta's). The
@@ -119,7 +119,7 @@ lazy val sbta = (project in file("."))
     libraryDependencies ++= Seq(
       // zio-http pulls in netty-pkitesting (test-certificate generation) and with it
       // Bouncy Castle (~11 MB): sbta never serves TLS, so leave them out of the jar.
-      ("com.jamesward" %% "zio-http-mcp" % "0.16.2")
+      ("com.jamesward" %% "zio-http-mcp" % "0.16.4")
         .exclude("io.netty", "netty-pkitesting")
         .exclude("org.bouncycastle", "bcprov-jdk18on")
         .exclude("org.bouncycastle", "bcpkix-jdk18on")
