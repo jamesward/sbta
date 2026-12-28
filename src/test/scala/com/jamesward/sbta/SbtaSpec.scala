@@ -111,6 +111,13 @@ object SbtaSpec extends ZIOSpecDefault:
                   open = false
                   Thread.sleep(50)
                   writeActive(dir, socket)
+                // More output than a session keeps in memory, in many writes, as a long test run.
+                case "flood" =>
+                  (1 to 3000).foreach { i =>
+                    val line = s"+ test-$i ${"x" * 100}\n".getBytes(StandardCharsets.UTF_8).map(_.toInt).mkString(",")
+                    write(out, s"""{"jsonrpc":"2.0","method":"sbt/systemOut","params":[$line]}""")
+                  }
+                  write(out, s"""{"jsonrpc":"2.0","id":$id,"result":{"status":"Done","exitCode":0}}""")
                 case "slow" => running = Some(id) // answered when cancelled
                 case "queued" =>
                   // As sbt 2 for a command waiting behind another channel's.
@@ -168,6 +175,33 @@ object SbtaSpec extends ZIOSpecDefault:
             seen.contains("sbt/attach"),
           )
         finally s.close()
+      }
+    },
+    test("a long command's output is kept in memory only at its end, and its log file has all of it, until the session closes") {
+      withBuild { dir =>
+        val (socket, _) = fakeSbt(dir)
+        val s = session(dir, socket)
+        val (r, view, spool, logged) =
+          try
+            val r    = s.exec("flood")
+            val view = LogView.of(dir.resolve("project/target/sbta"), dir, "flood", r.output, None, r.outputFile, "program output\n")
+            (r, view, r.outputFile, view.file.map(f => Files.readString(dir.resolve(f))).getOrElse(""))
+          finally s.close()
+        val lines = logged.linesIterator.toList
+        assertTrue(
+          r.success,
+          r.outputTruncated,
+          r.output.length <= Session.MaxOutput,
+          !r.output.contains("+ test-1 "),
+          r.output.contains("+ test-3000 "),
+          spool.isDefined,
+          !spool.exists(Files.exists(_)), // deleted when the session closed
+          lines.head == "[info] running flood",
+          lines.count(_.startsWith("+ test-")) == 3000,
+          lines.last == "program output",
+          view.lines == lines.size,
+          !logged.contains("\u001b"),
+        )
       }
     },
     test("an sbt/attach that sbt drops (read before it registered the channel) is sent again") {

@@ -40,7 +40,7 @@ final class SbtTools(server: SbtServer, log: String => Unit, jobs: Jobs):
           val success = r.success && jobs.forall(_.exitCode == 0)
           val status  = if success then s"[ok] $commandLine" else s"[error] $commandLine: ${r.error.getOrElse("the program failed")}"
           val body    = (r.output + jobs.map(_.output).mkString).trim
-          val view    = LogView.of(server.runtimeDir, rootBuild, commandLine, body, filter)
+          val view    = LogView.of(server.runtimeDir, rootBuild, commandLine, body, filter, r.outputFile, jobs.map(_.output).mkString)
           val shown =
             if view.text.isEmpty then
               if body.isEmpty then "captured output: empty"
@@ -154,7 +154,7 @@ final class SbtTools(server: SbtServer, log: String => Unit, jobs: Jobs):
     server.session(s => actionJson(s.exec(command)).toJson)
 
   private def actionJson(r: ExecResult, extra: (String, Json)*)(using options: CallOptions): Json.Obj =
-    val view     = LogView.of(server.runtimeDir, rootBuild, r.commandLine, r.output, options.logFilter)
+    val view     = LogView.of(server.runtimeDir, rootBuild, r.commandLine, r.output, options.logFilter, r.outputFile)
     val problems = r.diagnostics.take(MaxProblems)
     val notes    = options.notes ++ SbtTools.reloadNote(r)
     Json.Obj(

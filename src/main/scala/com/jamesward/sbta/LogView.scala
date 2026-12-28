@@ -85,26 +85,59 @@ object LogView:
     val (text, cut) = Text.lastChars(chosen.mkString("\n"), MaxChars)
     (left.fold(text)(l => if text.isEmpty then l else s"$l\n$text"), cut)
 
-  /** Save `output` under `runtimeDir/logs` for `command`, and select from it. */
-  def of(runtimeDir: Path, root: Path, command: String, output: String, filter: Option[Pattern]): View =
+  /**
+   * Save `output` under `runtimeDir/logs` for `command`, and select from it. When `output`
+   * is only the last part of a long command's output, `whole` is the file with all of it
+   * (raw console bytes, ANSI codes included), and the log file is that, then `after`
+   * (what followed the command, such as a program's output), while the selection still
+   * comes from `output`.
+   */
+  def of(runtimeDir: Path, root: Path, command: String, output: String, filter: Option[Pattern], whole: Option[Path] = None, after: String = ""): View =
     val (text, cut) = select(output, filter)
-    View(text, cut, output.linesIterator.size, save(runtimeDir, root, command, output))
+    whole.flatMap(w => saveWhole(runtimeDir, root, command, w, after)) match
+      case Some((file, lines)) => View(text, cut, lines, Some(file))
+      case None                => View(text, cut, output.linesIterator.size, save(runtimeDir, root, command, output))
 
   private val Stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
 
   /** Tells apart two logs of one command started in the same millisecond. */
   private val sequence = java.util.concurrent.atomic.AtomicLong()
 
+  private def logFile(runtimeDir: Path, command: String): Path =
+    val dir  = runtimeDir.resolve("logs")
+    Files.createDirectories(dir)
+    val name = command.trim.replaceAll("[^A-Za-z0-9]+", "-").stripPrefix("-").stripSuffix("-").take(60)
+    dir.resolve(f"${LocalDateTime.now.format(Stamp)}-${sequence.incrementAndGet() % 1000}%03d-${if name.isEmpty then "command" else name}.log")
+
+  private def named(root: Path, file: Path): String =
+    prune(file.getParent)
+    val absolute = file.toAbsolutePath.normalize
+    if absolute.startsWith(root) then root.relativize(absolute).toString else absolute.toString
+
   private def save(runtimeDir: Path, root: Path, command: String, output: String): Option[String] =
     try
-      val dir  = runtimeDir.resolve("logs")
-      Files.createDirectories(dir)
-      val name = command.trim.replaceAll("[^A-Za-z0-9]+", "-").stripPrefix("-").stripSuffix("-").take(60)
-      val file = dir.resolve(f"${LocalDateTime.now.format(Stamp)}-${sequence.incrementAndGet() % 1000}%03d-${if name.isEmpty then "command" else name}.log")
+      val file = logFile(runtimeDir, command)
       Files.writeString(file, output, StandardCharsets.UTF_8)
-      prune(dir)
-      val absolute = file.toAbsolutePath.normalize
-      Some(if absolute.startsWith(root) then root.relativize(absolute).toString else absolute.toString)
+      Some(named(root, file))
+    catch case NonFatal(_) => None
+
+  /** The log file from `whole` (ANSI codes stripped, line by line) and `after`, and its line count. */
+  private def saveWhole(runtimeDir: Path, root: Path, command: String, whole: Path, after: String): Option[(String, Int)] =
+    try
+      val file  = logFile(runtimeDir, command)
+      var lines = 0
+      Using.resources(Files.newBufferedReader(whole, StandardCharsets.UTF_8), Files.newBufferedWriter(file, StandardCharsets.UTF_8)) { (in, out) =>
+        Iterator.continually(in.readLine()).takeWhile(_ != null).foreach { line =>
+          if lines > 0 then out.write('\n')
+          out.write(Text.stripAnsi(line))
+          lines += 1
+        }
+        if after.nonEmpty then
+          if lines > 0 then out.write('\n')
+          out.write(after)
+          lines += after.linesIterator.size
+      }
+      Some((named(root, file), lines))
     catch case NonFatal(_) => None
 
   private def prune(dir: Path): Unit =
