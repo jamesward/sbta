@@ -178,7 +178,7 @@ object BuildTools:
         "The output lines that matter: those matching `logFilter`; by default a short output whole, and a longer " +
           "one's warnings and errors and last 30 lines (at most the last 20000 characters)."
       ) log: String,
-      @description("Whether `log` is cut to its last 20000 characters, or sbt's output was.") logTruncated: Boolean,
+      @description("Whether `log` is cut to its last 20000 characters, or selected from only the last 200000 characters of sbt's output (`logFile` still has all of it).") logTruncated: Boolean,
       @description("Lines in the whole output.") logLines: Int,
       @description("The whole output, saved (relative to the build root): read or grep it for more.") logFile: Option[String],
       @description(
@@ -219,7 +219,7 @@ object BuildTools:
         "The output lines that matter: those matching `logFilter`; by default a short output whole, and a longer " +
           "one's warnings and errors and last 30 lines (at most the last 20000 characters)."
       ) log: String,
-      @description("Whether `log` is cut to its last 20000 characters, or sbt's output was.") logTruncated: Boolean,
+      @description("Whether `log` is cut to its last 20000 characters, or selected from only the last 200000 characters of sbt's output (`logFile` still has all of it).") logTruncated: Boolean,
       @description("Lines in the whole output.") logLines: Int,
       @description("The whole output, saved (relative to the build root): read or grep it for more.") logFile: Option[String],
       @description(
@@ -249,7 +249,7 @@ object BuildTools:
         "The output lines that matter: those matching `logFilter`; by default a short output whole, and a longer " +
           "one's warnings and errors and last 30 lines (at most the last 20000 characters)."
       ) log: String,
-      @description("Whether `log` is cut to its last 20000 characters, or sbt's output was.") logTruncated: Boolean,
+      @description("Whether `log` is cut to its last 20000 characters, or selected from only the last 200000 characters of sbt's output (`logFile` still has all of it).") logTruncated: Boolean,
       @description("Lines in the whole output.") logLines: Int,
       @description("The whole output, saved (relative to the build root): read or grep it for more.") logFile: Option[String],
       @description(

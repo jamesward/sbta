@@ -373,6 +373,11 @@ final case class ExecResult(
     clientJobs: List[ClientJob],
     /** The build files had changed, so the build was reloaded before the command (by sbta, or by sbt 2 itself). */
     reloadedBuild: Boolean = false,
+    /**
+     * The whole console output (with its ANSI codes) when `output` is only its last
+     * [[Session.MaxOutput]] characters: a file the session deletes when it closes.
+     */
+    outputFile: Option[Path] = None,
 )
 
 /**
@@ -474,10 +479,15 @@ final class Session private (server: SbtServer, log: String => Unit, statusEvery
                 Thread.sleep(500)
     log(s"sbt rebooted: reconnected after ${(System.nanoTime() - started) / 1_000_000} ms")
 
-  private val MaxOutput = 200_000
-
   private val output       = StringBuilder()
   private var truncated    = false
+  /**
+   * Once a command's output passes [[Session.MaxOutput]], all of it, from the start, also
+   * goes to this file, for its log file (`output` keeps only the last part in memory).
+   */
+  private var spool        = Option.empty[(Path, java.io.Writer)]
+  /** Spool files of this session's commands, deleted on the next command and on close. */
+  private var spooled      = List.empty[Path]
   private val diagnostics  = scala.collection.mutable.LinkedHashMap[String, List[Diagnostic]]()
   private val clientJobs   = scala.collection.mutable.ListBuffer[ClientJob]()
   private var bspReady     = false
@@ -549,10 +559,63 @@ final class Session private (server: SbtServer, log: String => Unit, statusEvery
     activity.foreach(_.output(text))
     lastOutputAt = System.nanoTime()
     output.append(text)
-    if output.length > MaxOutput then
-      output.delete(0, output.length - MaxOutput)
+    spool match
+      case Some((_, writer)) =>
+        try writer.write(text)
+        catch case NonFatal(e) => dropSpool(s"writing the output's spool file failed: ${e.getMessage}")
+      case None if output.length > Session.MaxOutput => openSpool()
+      case None                                      => ()
+    if output.length > Session.MaxOutput then
+      output.delete(0, output.length - Session.MaxOutput)
       truncated = true
   }
+
+  /** Start the spool file with the output so far (all of it: nothing was cut yet). */
+  private def openSpool(): Unit =
+    try
+      val dir = server.runtimeDir.resolve("logs")
+      Files.createDirectories(dir)
+      val file   = Files.createTempFile(dir, ".output-", ".spool")
+      spooled = file :: spooled
+      val writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)
+      spool = Some(file -> writer)
+      writer.write(output.toString)
+    catch case NonFatal(e) => dropSpool(s"starting the output's spool file failed: ${e.getMessage}")
+
+  /** Stop spooling: the log file gets only the last part of the output. */
+  private def dropSpool(why: String): Unit =
+    log(s"$why; the log file keeps only the last ${Session.MaxOutput} characters")
+    spool.foreach((_, w) => try w.close() catch case NonFatal(_) => ())
+    spool = None
+    spooled.foreach(f => try Files.deleteIfExists(f) catch case NonFatal(_) => false)
+    spooled = Nil
+
+  /** `r` with `head` (an earlier command's output on the same line) before its output, also in its spool file. */
+  private def withHead(head: String, r: ExecResult): ExecResult =
+    val file = r.outputFile.flatMap { f =>
+      try
+        val joined = Files.createTempFile(f.getParent, ".output-", ".spool")
+        synchronized { spooled = joined :: spooled }
+        scala.util.Using.resource(Files.newOutputStream(joined)) { out =>
+          out.write(head.getBytes(StandardCharsets.UTF_8))
+          Files.copy(f, out)
+        }
+        Some(joined)
+      catch
+        case NonFatal(e) =>
+          log(s"joining the output's spool file failed: ${e.getMessage}; the log file keeps only the last ${Session.MaxOutput} characters")
+          None
+    }
+    r.copy(output = head + r.output, outputFile = file)
+
+  /** The finished command's spool file, closed (later output stays in memory only). */
+  private def takeSpool(): Option[Path] =
+    val file = spool.flatMap { (f, w) =>
+      try { w.close(); Some(f) }
+      catch case NonFatal(e) => { log(s"closing the output's spool file failed: ${e.getMessage}"); None }
+    }
+    spool = None
+    file
 
   private def addDiagnostics(params: Json): Unit =
     val fields = params.asObject.map(_.fields.toMap).getOrElse(Map.empty)
@@ -584,6 +647,9 @@ final class Session private (server: SbtServer, log: String => Unit, statusEvery
   def reset(): Unit = synchronized {
     output.clear()
     truncated = false
+    takeSpool()
+    spooled.foreach(f => try Files.deleteIfExists(f) catch case NonFatal(_) => false)
+    spooled = Nil
     diagnostics.clear()
     clientJobs.clear()
     loadFailed = false
@@ -600,7 +666,7 @@ final class Session private (server: SbtServer, log: String => Unit, statusEvery
           reload.copy(commandLine = commandLine, error = reload.error.map(e => s"`$commandLine` didn't run: $e"))
         else
           val r = run(commandLine)
-          r.copy(output = reload.output + "\n" + r.output, elapsedMs = reload.elapsedMs + r.elapsedMs, reloadedBuild = true)
+          withHead(reload.output + "\n", r).copy(elapsedMs = reload.elapsedMs + r.elapsedMs, reloadedBuild = true)
 
   /** A BSP request is a command on sbt 1 too: reload changed build files from this channel first (see [[SbtServer.reloadFirst]]). */
   private def reloadIfChanged(): Unit =
@@ -652,7 +718,7 @@ final class Session private (server: SbtServer, log: String => Unit, statusEvery
       ExecResult(commandLine, true, None, (System.nanoTime() - started) / 1_000_000, head, false, Nil, Nil)
     else
       val rest = run(r.remaining)
-      rest.copy(commandLine = commandLine, output = head + rest.output, elapsedMs = (System.nanoTime() - started) / 1_000_000)
+      withHead(head, rest).copy(commandLine = commandLine, elapsedMs = (System.nanoTime() - started) / 1_000_000)
 
   private def finish(commandLine: String, fingerprint: Vector[String], started: Long, error: Option[String]): ExecResult =
     // Output written just before the response can arrive just after it (sbt batches console writes).
@@ -689,6 +755,7 @@ final class Session private (server: SbtServer, log: String => Unit, statusEvery
         truncated,
         diagnostics.values.flatten.toList ++ (if failure.isDefined then Session.positionlessErrors(text) else Nil),
         clientJobs.toList,
+        outputFile = takeSpool(),
       )
     }
 
@@ -821,9 +888,14 @@ final class Session private (server: SbtServer, log: String => Unit, statusEvery
         case _: TimeoutException                        => outcome = Some("no answer within 5 s")
     log(s"cancel $id: ${outcome.getOrElse("no answer within 5 s")}")
 
-  def close(): Unit = connection.close()
+  def close(): Unit =
+    try connection.close()
+    finally reset()
 
 object Session:
+
+  /** A command's output kept in memory: its last this many characters (the whole goes to a spool file). */
+  val MaxOutput = 200_000
 
 
   /** What sbt 1 and 2 ask (`BuiltinCommands.doLoadFailed`) when loading the build fails. */
