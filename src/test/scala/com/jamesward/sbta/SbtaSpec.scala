@@ -537,6 +537,31 @@ object SbtaSpec extends ZIOSpecDefault:
         SbtTools.projectRef("nope", ps) == "nope",
       )
     },
+    test("dependencies reads the update report of sbt 1 / 2.0 (reports in place) and of sbt 2.1 (indexes into top-level modules)") {
+      def mod(name: String, rev: String, evicted: Boolean = false) =
+        s"""{"module":{"organization":"o","name":"$name","revision":"$rev"},"evicted":$evicted}"""
+      val old = s"""{"configurations":[{"configuration":{"name":"compile"},"modules":[${mod("a", "2")}],
+                   |"details":[{"organization":"o","name":"a","modules":[${mod("a", "2")},${mod("a", "1", true)}]}]}]}""".stripMargin
+      val sbt21 = s"""{"version":1,"modules":[${mod("a", "2")},${mod("a", "1", true)},${mod("t", "1")}],
+                     |"configurations":[{"configuration":"test","details":[{"name":"t","modules":[2]}]},
+                     |{"configuration":"compile","details":[{"organization":"o","name":"a","modules":[0,1]}]}]}""".stripMargin
+      def revisions(ms: List[Json]) = ms.map { m =>
+        val c = m.toJson
+        (if c.contains("\"revision\":\"1\"") then "1" else "2") + (if c.contains("\"evicted\":true") then " evicted" else "")
+      }
+      def parse(s: String) = s.fromJson[Json].toOption.get
+      val fromOld = SbtTools.moduleReports(parse(old), "compile")
+      val from21  = SbtTools.moduleReports(parse(sbt21), "compile")
+      assertTrue(
+        fromOld.map((ms, ds) => (revisions(ms), revisions(ds))) == Right((List("2"), List("2", "1 evicted"))),
+        from21.map((ms, ds) => (revisions(ms), revisions(ds))) == Right((List("2", "1 evicted"), List("2", "1 evicted"))),
+        SbtTools.moduleReports(parse(sbt21), "runtime").left.exists(_.contains("no `runtime` configuration")),
+        SbtTools.moduleReports(parse("""{"configurations":[{"configuration":"compile"}]}"""), "compile")
+          .left.exists(_.contains("neither `modules` nor `details`")),
+        SbtTools.moduleReports(parse("""{"modules":[],"configurations":[{"configuration":"compile","details":[{"modules":[3]}]}]}"""), "compile")
+          .left.exists(_.contains("module index 3")),
+      )
+    },
   )
 
   // ---- sbt-task's launcher options ----

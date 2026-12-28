@@ -341,6 +341,8 @@ object LauncherSpec extends ZIOSpecDefault:
             // From another project of the build.
             text("get-usages").contains("app/src/main/scala/App.scala:1:"),
             fullTest.contains("app / testFull") == sbt2,
+            // app resolves at least the Scala library (sbt 2.1 writes the report in another shape).
+            text("dependencies").contains("scala3-library_3"),
           )
       }
     } @@ TestAspect.ifProp("os.name")(!_.toLowerCase.contains("win"))

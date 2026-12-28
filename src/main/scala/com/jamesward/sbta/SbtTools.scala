@@ -553,29 +553,27 @@ final class SbtTools(server: SbtServer, log: String => Unit, jobs: Jobs):
                   val declared = declaredDependencies(s, p)
                   def isDirect(org: String, name: String) =
                     declared.exists(d => d.org == org && (d.name == name || name.startsWith(d.name + "_")))
-                  val config = arrOf(json, "configurations").find(c =>
-                    c.asObject.flatMap(_.get("configuration")).flatMap(_.asObject).flatMap(_.get("name")).contains(Json.Str(configuration))
-                  )
-                  val modules = config.toList.flatMap(arrOf(_, "modules"))
-                  val details = config.toList.flatMap(arrOf(_, "details")).flatMap(arrOf(_, "modules"))
-                  def coordinates(report: Json): Option[(String, String, String)] =
-                    report.asObject.flatMap(_.get("module")).flatMap(_.asObject).map(_.fields.toMap).map { m =>
-                      def f(k: String) = m.get(k).collect { case Json.Str(v) => v }.getOrElse("")
-                      (f("organization"), f("name"), f("revision"))
-                    }
-                  def evicted(report: Json) = report.asObject.flatMap(_.get("evicted")).contains(Json.Bool(true))
-                  def module(c: (String, String, String), extra: (String, Json)*) =
-                    Json.Obj((Seq[(String, Json)]("organization" -> Json.Str(c._1), "name" -> Json.Str(c._2), "revision" -> Json.Str(c._3)) ++ extra)*)
-                  val resolved = modules.filterNot(evicted).flatMap(coordinates).distinct
-                    .map(c => module(c, "direct" -> Json.Bool(isDirect(c._1, c._2))))
-                  val evictedModules = (modules ++ details).filter(evicted).flatMap(coordinates).distinct.map(module(_))
-                  Json.Obj(
-                    "project"       -> Json.Str(p),
-                    "configuration" -> Json.Str(configuration),
-                    "declared"      -> Json.Arr(declared.map(d => module((d.org, d.name, d.revision), d.configurations.map(c => "configurations" -> Json.Str(c)).toSeq*))*),
-                    "resolved"      -> Json.Arr(resolved*),
-                    "evicted"       -> Json.Arr(evictedModules*),
-                  ).toJson
+                  SbtTools.moduleReports(json, configuration) match
+                    case Left(e) => s"dependencies: the update report of $p: $e"
+                    case Right((modules, details)) =>
+                      def coordinates(report: Json): Option[(String, String, String)] =
+                        report.asObject.flatMap(_.get("module")).flatMap(_.asObject).map(_.fields.toMap).map { m =>
+                          def f(k: String) = m.get(k).collect { case Json.Str(v) => v }.getOrElse("")
+                          (f("organization"), f("name"), f("revision"))
+                        }
+                      def evicted(report: Json) = report.asObject.flatMap(_.get("evicted")).contains(Json.Bool(true))
+                      def module(c: (String, String, String), extra: (String, Json)*) =
+                        Json.Obj((Seq[(String, Json)]("organization" -> Json.Str(c._1), "name" -> Json.Str(c._2), "revision" -> Json.Str(c._3)) ++ extra)*)
+                      val resolved = modules.filterNot(evicted).flatMap(coordinates).distinct
+                        .map(c => module(c, "direct" -> Json.Bool(isDirect(c._1, c._2))))
+                      val evictedModules = (modules ++ details).filter(evicted).flatMap(coordinates).distinct.map(module(_))
+                      Json.Obj(
+                        "project"       -> Json.Str(p),
+                        "configuration" -> Json.Str(configuration),
+                        "declared"      -> Json.Arr(declared.map(d => module((d.org, d.name, d.revision), d.configurations.map(c => "configurations" -> Json.Str(c)).toSeq*))*),
+                        "resolved"      -> Json.Arr(resolved*),
+                        "evicted"       -> Json.Arr(evictedModules*),
+                      ).toJson
       }
 
   private final case class Declared(org: String, name: String, revision: String, configurations: Option[String])
@@ -641,9 +639,6 @@ final class SbtTools(server: SbtServer, log: String => Unit, jobs: Jobs):
         found.iterator.asScala.toList.maxByOption(p => Files.getLastModifiedTime(p).toMillis)
       }
     catch case NonFatal(_) => None
-
-  private def arrOf(json: Json, field: String): List[Json] =
-    json.asObject.flatMap(_.get(field)).collect { case Json.Arr(xs) => xs.toList }.getOrElse(Nil)
 
   // ---- show ----
 
@@ -731,6 +726,44 @@ object SbtTools:
       case _           => id
   private val LogLine = """^\[(info|warn|error|success|debug)\]""".r
   def isLogLine(line: String): Boolean = LogLine.findPrefixOf(line).isDefined
+
+  /**
+   * A configuration's module reports in sbt's cached `UpdateReport` (`update_cache_<n>/output`):
+   * its resolved modules, and the modules of its details (which carry the evicted ones).
+   *
+   * sbt 1 and sbt 2.0 write `configuration` as `{"name": ...}` and the reports in place:
+   * `configurations[].modules`, and objects in `details[].modules`. sbt 2.1 writes
+   * `configuration` as a string, each report once in a top-level `modules`, and a
+   * configuration only `details` whose `modules` are indexes into it. A report in
+   * neither shape is an error: empty lists would read as "nothing resolved".
+   */
+  def moduleReports(report: Json, configuration: String): Either[String, (List[Json], List[Json])] =
+    def field(j: Json, k: String) = j.asObject.flatMap(_.get(k))
+    def arr(j: Json, k: String): Option[List[Json]] = field(j, k).collect { case Json.Arr(xs) => xs.toList }
+    def named(c: Json) = field(c, "configuration") match
+      case Some(Json.Str(n)) => n == configuration
+      case Some(o)           => field(o, "name").contains(Json.Str(configuration))
+      case None              => false
+    val shared = arr(report, "modules").getOrElse(Nil).toVector
+    def resolve(m: Json): Either[String, Json] = m match
+      case Json.Num(n) =>
+        scala.util.Try(n.intValueExact).toOption.flatMap(shared.lift)
+          .toRight(s"module index $n is not in its top-level `modules` (${shared.size})")
+      case o: Json.Obj => Right(o)
+      case other       => Left(s"unexpected module entry ${other.toJson.take(200)}")
+    def resolveAll(ms: List[Json]) =
+      ms.foldRight[Either[String, List[Json]]](Right(Nil))((m, acc) => resolve(m).flatMap(r => acc.map(r :: _)))
+    arr(report, "configurations").getOrElse(Nil).find(named) match
+      case None => Left(s"it has no `$configuration` configuration")
+      case Some(config) =>
+        val own     = arr(config, "modules")
+        val details = arr(config, "details")
+        if own.isEmpty && details.isEmpty then Left(s"its `$configuration` configuration has neither `modules` nor `details`")
+        else
+          for
+            detailModules <- resolveAll(details.getOrElse(Nil).flatMap(d => arr(d, "modules").getOrElse(Nil)))
+            modules       <- own.fold(Right(detailModules))(resolveAll)
+          yield (modules, detailModules)
 
 /** Test results from the JUnit XML reports sbt writes (`testReportsDirectory`, on by default). */
 object TestReports:
